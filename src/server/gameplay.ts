@@ -5,7 +5,10 @@ import { getArtworkBaseGenerationWeight } from "./artwork-generation-weight.ts";
 
 import type { Db } from "mongodb";
 
-import type { ArtworkEffect } from "./artwork-effects-core.ts";
+import {
+  validateArtworkEffectLinks,
+  type ArtworkEffect,
+} from "./artwork-effects-core.ts";
 import {
   getCardRendererSettings,
   getCardStyleProbabilities,
@@ -634,15 +637,6 @@ export async function generateDailyDrop(
     const artworkEffect = artwork.effect_id
       ? effectById.get(artwork.effect_id) ?? null
       : null;
-    if (
-      (artwork.rarity === "legendary" ||
-        artwork.rarity === "masterpiece") &&
-      (!artworkEffect || artworkEffect.effect_type !== artwork.rarity)
-    ) {
-      throw new Error(
-        `${artwork.rarity} artwork ${artwork._id} has no active matching effect.`,
-      );
-    }
     const item = createItem({
       artwork,
       effect: artworkEffect,
@@ -870,6 +864,27 @@ export function getSpecialAttributeCount(rarity: ArtworkRarity): number {
   return Math.max(ARTWORK_RARITIES.indexOf(rarity) - 1, 0);
 }
 
+export class ItemGenerationError extends Error {}
+
+export function getItemSpecialAttributeIds(
+  artwork: Artwork,
+  effect?: Pick<ArtworkEffect, "effect_type" | "linked_attributes"> | null,
+): string[] {
+  if (artwork.rarity !== "legendary" && artwork.rarity !== "masterpiece") {
+    return artwork.special_attributes ?? [];
+  }
+  if (!effect || effect.effect_type !== artwork.rarity) {
+    throw new ItemGenerationError(
+      `${artwork.rarity} artwork ${artwork._id} has no active matching effect.`,
+    );
+  }
+  try {
+    return validateArtworkEffectLinks(artwork.rarity, effect.linked_attributes);
+  } catch (error) {
+    throw new ItemGenerationError((error as Error).message);
+  }
+}
+
 export function getItemAttributes(
   artwork: Artwork,
   itemIsUnlocked: boolean,
@@ -883,21 +898,18 @@ export function getItemAttributes(
     special: [],
   };
 
-  const specialAttributeIds =
-    effect &&
-    ((artwork.rarity === "legendary" && effect.effect_type === "legendary") ||
-      (artwork.rarity === "masterpiece" &&
-        effect.effect_type === "masterpiece"))
-      ? effect.linked_attributes
-      : artwork.special_attributes ?? [];
+  const specialAttributeIds = getItemSpecialAttributeIds(artwork, effect);
   for (const id of specialAttributeIds) {
     const index = remaining.findIndex((attribute) => attribute._id === id);
-    if (index >= 0) {
-      result.special.push({
-        ...remaining.splice(index, 1)[0],
-        value: rollAttributeValue(0.8),
-      });
+    if (index < 0) {
+      throw new ItemGenerationError(
+        `Artwork ${artwork._id} special attribute ${id} is unavailable.`,
+      );
     }
+    result.special.push({
+      ...remaining.splice(index, 1)[0],
+      value: rollAttributeValue(0.8),
+    });
   }
 
   const { locked: lockedCount, unlocked: unlockedCount } =

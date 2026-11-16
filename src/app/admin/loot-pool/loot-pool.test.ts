@@ -15,6 +15,7 @@ import * as artworkTypes from "../../../components/artwork-editor/types.ts";
 import * as generationWeight from "../../../server/artwork-generation-weight.ts";
 import * as cardCatalog from "../../../components/item-cards/catalog.ts";
 import * as galleryLayout from "../../../components/gallery-layout.ts";
+import * as itemDropChance from "../../../server/item-drop-chance.ts";
 
 const require = createRequire(import.meta.url);
 async function load<T>(relative: string, dependencies: Record<string, unknown> = {}, globals: Record<string, unknown> = {}) {
@@ -34,6 +35,7 @@ async function load<T>(relative: string, dependencies: Record<string, unknown> =
     "@/server/game-settings": settingsCore,
     "@/server/rarity-values": rarityValues,
     "@/server/artwork-effects": artworkEffects,
+    "@/server/item-drop-chance": itemDropChance,
     ...dependencies,
   };
   return runInNewContext(`${code}\nexports`, {
@@ -99,6 +101,7 @@ test("the dedicated loot pool preserves distribution controls and their existing
   const artworkDependencies = { "./artwork-value-distribution": chart };
   const artworks = await load<typeof import("./loot-pool-artworks.tsx")>("./loot-pool-artworks.tsx", artworkDependencies);
   const form = await load<typeof import("../gameplay-settings-form.tsx")>("../gameplay-settings-form.tsx");
+  const refreshItems = await load<typeof import("./refresh-items.tsx")>("./refresh-items.tsx");
   const databaseDependency = { "@/server/mongodb": { getDatabase: async () => database } };
 
   await t.test("the new page and navigation contain all moved sections, without leaving duplicates", async () => {
@@ -106,11 +109,13 @@ test("the dedicated loot pool preserves distribution controls and their existing
       ...databaseDependency,
       "../gameplay-settings-form": form,
       "./loot-pool-artworks": artworks,
+      "./refresh-items": refreshItems,
     });
     const html = renderToStaticMarkup(await page.default());
     for (const section of ["Loot pool", "Drop distributions", "Artwork breakdown", "Artwork value scale distribution", "Artwork effect distribution"]) {
       assert.ok(html.includes(section), section);
     }
+    assert.match(html, /Refresh all items/);
     assert.match(html, /common \(1\)/);
     assert.match(html, /data-value-scale-total-weight="common">Total weight: 75/);
     assert.match(html, /Shared effect<\/span><span[^>]*>2<\/span>/);
@@ -239,5 +244,44 @@ test("the dedicated loot pool preserves distribution controls and their existing
     await assert.rejects(failed, /Save unavailable/);
     assert.equal(renderChart().pending, false);
     assert.equal(renderChart().artworks[0].value_scale, 0.25);
+  });
+
+  await t.test("the refresh button prevents duplicate runs, reports counts and allows retries after failure", async () => {
+    const state = hooks();
+    let finish: ((response: Response) => void) | undefined;
+    let requests = 0;
+    const control = await load<typeof import("./refresh-items.tsx")>("./refresh-items.tsx", {
+      react: state.react,
+    }, {
+      fetch: async (url: string, init: RequestInit) => {
+        assert.equal(url, "/api/admin/loot-pool/refresh-items");
+        assert.equal(init.method, "POST");
+        requests++;
+        return new Promise<Response>(resolve => { finish = resolve; });
+      },
+    });
+    function render() {
+      state.reset();
+      return control.default();
+    }
+    const button = () => elements(render()).find(element => element.type === "button")!;
+    const run = button().props.onClick as () => Promise<void>;
+    const pending = run();
+    assert.equal(button().props.disabled, true);
+    await run();
+    assert.equal(requests, 1);
+    finish!(Response.json({ scanned: 1500, updated: 200, skipped: 1 }));
+    await pending;
+    assert.equal(button().props.disabled, false);
+    let html = renderToStaticMarkup(render());
+    assert.match(html, /Checked 1,500 items; updated 200/);
+    assert.match(html, /Skipped 1 concurrently changed item/);
+    const retry = (button().props.onClick as () => Promise<void>)();
+    finish!(Response.json({ error: "Refresh interrupted. Run it again." }, { status: 500 }));
+    await retry;
+    html = renderToStaticMarkup(render());
+    assert.match(html, /role="alert">Refresh interrupted/);
+    assert.doesNotMatch(html, /Checked 1,500/);
+    assert.equal(button().props.disabled, false);
   });
 });

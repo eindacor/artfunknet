@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { requireAdminApi } from "@/server/admin-api";
 import type { ArtworkEffect } from "@/server/artwork-effects";
 import { getDatabase } from "@/server/mongodb";
+import { refreshItemValuesAndDropChances } from "@/server/item-drop-chance";
 
 import { validateEffectInput } from "../route";
 
@@ -171,6 +172,9 @@ export async function PATCH(
       },
       { status: 409 },
     );
+  }
+  if (existing.code !== input.code || existing.active !== input.active) {
+    await refreshItemValuesAndDropChances(database, [existing.effect_type]);
   }
   return NextResponse.json({ status: "ok" });
 }

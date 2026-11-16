@@ -4,6 +4,7 @@ import { isCardRendererId } from "@/components/item-cards/selection";
 import { requireAdminApi } from "@/server/admin-api";
 import { getCardRendererSettings } from "@/server/card-renderer-settings";
 import { getDatabase } from "@/server/mongodb";
+import { refreshItemValuesAndDropChances } from "@/server/item-drop-chance";
 
 type UpdateRequest = {
   active?: unknown;
@@ -97,6 +98,7 @@ export async function PATCH(
       { upsert: true },
     );
   }
+  if (hasActive) await refreshItemValuesAndDropChances(database);
   return NextResponse.json({
     status: "ok",
     ...(hasActive ? { active: body.active } : {}),

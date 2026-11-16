@@ -16,6 +16,7 @@ import {
 import type { ArtworkEffect } from "./artwork-effects.ts";
 import {
   DEFAULT_ACTUAL_GAMEPLAY_CONFIG,
+  DEFAULT_DEBUG_GAMEPLAY_CONFIG,
   toStoredGameplayConfig,
 } from "./game-settings.ts";
 import { generateDailyDrop, type Artwork, type GameItem, type LootData } from "./gameplay.ts";
@@ -47,6 +48,41 @@ async function loadArtworkRoute(database: Db, globals: Record<string, unknown> =
       "@/server/rare-special-attributes": {},
     })[id] ?? require(id),
   }) as { PATCH: (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response> };
+}
+
+async function loadAdminRoute<T>(database: Db, path: string, overrides: Record<string, unknown> = {}) {
+  const require = createRequire(import.meta.url);
+  const source = await readFile(new URL(path, import.meta.url), "utf8");
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const dependencies: Record<string, unknown> = {
+    "next/server": require("next/server"),
+    "@/server/admin-api": { requireAdminApi: async () => ({ ok: true, session: { email: "admin@example.com" } }) },
+    "@/server/mongodb": { getDatabase: async () => database },
+    "@/server/artwork-storage": {},
+    "@/server/artwork-files": {},
+    "@/server/artwork-image-processing": {},
+    "@/server/operational-logging": {
+      createOperationId: () => "item-refresh-test",
+      logOperationalInfo: () => {},
+      logOperationalError: () => {},
+    },
+    ...overrides,
+  };
+  for (const [, id] of code.matchAll(/require\("([^"]+)"\)/g)) {
+    if (id in dependencies) continue;
+    dependencies[id] = id.startsWith("@/")
+      ? await import(new URL(`../${id.slice(2)}.ts`, import.meta.url).href)
+      : require(id);
+  }
+  return runInNewContext(`${code}\nexports`, {
+    exports: {}, console, Date, Error, File,
+    require: (id: string) => {
+      assert.ok(id in dependencies, `Unexpected dependency: ${id}`);
+      return dependencies[id];
+    },
+  }) as T;
 }
 
 const config = {
@@ -253,7 +289,7 @@ test("stored drop odds follow live configuration, generation, mutations and prod
         return new Proxy(collection, {
           get(target, key) {
             if (key === "bulkWrite") return async (...args: Parameters<typeof collection.bulkWrite>) => {
-              if (++writes === 2) {
+              if (++writes === 1) {
                 await target.bulkWrite(args[0].slice(0, 1));
                 throw new Error("Simulated peer-odds write failure");
               }
@@ -432,6 +468,308 @@ test("stored drop odds follow live configuration, generation, mutations and prod
     assert.equal(weighted.artworkProbabilities.get("second-art"), 0.375);
   });
 
+  await t.test("full refresh updates every value and current odds in batches without touching original odds or item state", async () => {
+    const database = client.db("full-item-refresh");
+    const artwork = await seed(database);
+    const [base] = await generateDailyDrop(database, "player", 50, {
+      itemCount: 1, targetArtworkId: artwork._id,
+      generationMap: {
+        rarity: config.rarityWeights, foil: 1, mint: 1, unlocked: 0,
+        cardStyle: 1, cardStyles: { legacy: 1 }, misprint: 0,
+      },
+    });
+    const items = database.collection<GameItem>("items");
+    await items.deleteOne({ _id: base._id });
+    const originals = Array.from({ length: 501 }, (_, index) => {
+      const item: GameItem = {
+        ...base, _id: `item-${index}`, owner: `owner-${index % 3}`,
+        artwork_id: index === 500 ? "inactive-art" : base.artwork_id,
+        status: (["claimed", "displayed", "auctioned", "for_sale", "unclaimed"] as const)[index % 5],
+        drop_chance_coefficient: 0.9, original_drop_chance_coefficient: index === 0 ? 0 : 0.123,
+        odds: index === 1 ? "forged" : index === 2 ? "unknown" : "stale",
+        reroll_cost: -1,
+        values: { actual: -1, sell: -1, purchase: -1, auction_min: -1, collector: -1, dealer: -1 },
+      };
+      if (index === 3) delete (item as Partial<GameItem>).original_drop_chance_coefficient;
+      return item;
+    });
+    await items.insertMany(originals);
+    const batchSizes: number[] = [];
+    const monitored = {
+      collection(name: string) {
+        const collection = database.collection(name);
+        if (name !== "items") return collection;
+        return new Proxy(collection, {
+          get(target, key) {
+            if (key === "bulkWrite") return async (...args: Parameters<typeof collection.bulkWrite>) => {
+              batchSizes.push(args[0].length);
+              return target.bulkWrite(...args);
+            };
+            const value = Reflect.get(target, key);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      },
+    } as unknown as Db;
+    assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(monitored), { scanned: 501, updated: 501, skipped: 0 });
+    assert.deepEqual(batchSizes, [500, 1]);
+    const metadata = await database.collection<{ _id: string; loot_data: LootData }>("metadata").findOne({ _id: "loot-data" });
+    const context = await getItemDropChanceContext(database);
+    const artworks = await database.collection<Artwork>("artworks").find({}).toArray();
+    for (const original of originals) {
+      const saved = await items.findOne({ _id: original._id });
+      const selectedArtwork = artworks.find(entry => entry._id === original.artwork_id)!;
+      assert.deepEqual(saved, {
+        ...original,
+        ...dropChances.calculateItemDropChance(original, selectedArtwork, context),
+        values: gameplay.calculateItemValues(original, selectedArtwork, metadata!.loot_data),
+        reroll_cost: reroll.getRerollCost(original, selectedArtwork.rarity, metadata!.loot_data),
+      });
+    }
+    assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(database), { scanned: 501, updated: 0, skipped: 0 });
+  });
+
+  await t.test("a refresh cannot overwrite derived values after an item's inputs change concurrently", async () => {
+    const database = client.db("concurrent-item-refresh");
+    const artwork = await seed(database);
+    const [item] = await generateDailyDrop(database, "player", 0, {
+      itemCount: 1, targetArtworkId: artwork._id,
+      generationMap: { rarity: config.rarityWeights, foil: 0, mint: 0, cardStyle: 0, unlocked: 0 },
+    });
+    const items = database.collection<GameItem>("items");
+    await items.updateOne({ _id: item._id }, { $set: { "values.actual": -1 } });
+    const concurrent = {
+      collection(name: string) {
+        const collection = database.collection(name);
+        if (name !== "items") return collection;
+        return new Proxy(collection, {
+          get(target, key) {
+            if (key === "bulkWrite") return async (...args: Parameters<typeof collection.bulkWrite>) => {
+              await items.updateOne({ _id: item._id }, { $set: { level: item.level + 1, "values.actual": 123 } });
+              return target.bulkWrite(...args);
+            };
+            const value = Reflect.get(target, key);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      },
+    } as unknown as Db;
+    assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(concurrent), { scanned: 1, updated: 0, skipped: 1 });
+    const changed = await items.findOne({ _id: item._id });
+    assert.equal(changed?.values.actual, 123);
+    assert.equal(changed?.level, item.level + 1);
+    assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(database), { scanned: 1, updated: 1, skipped: 0 });
+    assert.equal((await items.findOne({ _id: item._id }))?.original_drop_chance_coefficient, item.original_drop_chance_coefficient);
+  });
+
+  await t.test("overlapping refreshes serialize and finish with the latest saved configuration", async () => {
+    const database = client.db("serialized-item-refresh");
+    const artwork = await seed(database);
+    const [item] = await generateDailyDrop(database, "player", 0, {
+      itemCount: 1, targetArtworkId: artwork._id,
+      generationMap: { rarity: config.rarityWeights, foil: 1, mint: 0, cardStyle: 0, unlocked: 0 },
+    });
+    const items = database.collection<GameItem>("items");
+    await items.updateOne({ _id: item._id }, { $set: { "values.actual": -1 } });
+    let writing!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { writing = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const delayed = {
+      collection(name: string) {
+        const collection = database.collection(name);
+        if (name !== "items") return collection;
+        return new Proxy(collection, {
+          get(target, key) {
+            if (key === "bulkWrite") return async (...args: Parameters<typeof collection.bulkWrite>) => {
+              writing();
+              await blocked;
+              return target.bulkWrite(...args);
+            };
+            const value = Reflect.get(target, key);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      },
+    } as unknown as Db;
+    const first = dropChances.refreshItemValuesAndDropChances(delayed);
+    await started;
+    try {
+      await database.collection("metadata").updateOne({ _id: "gameplay-settings" }, {
+        $set: { "gameplay.configs.actual.foil_probability": 0.8 },
+      });
+      const second = dropChances.refreshItemValuesAndDropChances(database);
+      release();
+      await Promise.all([first, second]);
+      const saved = await items.findOne({ _id: item._id });
+      assert.equal(saved?.drop_chance_coefficient, 0.714 * 0.5 * 0.8);
+      assert.equal(saved?.original_drop_chance_coefficient, item.original_drop_chance_coefficient);
+      assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(database), { scanned: 1, updated: 0, skipped: 0 });
+    } finally {
+      release();
+      await first;
+    }
+  });
+
+  await t.test("the manual refresh is admin-only and reports errors and complete results", async () => {
+    const database = client.db("manual-item-refresh");
+    await seed(database);
+    const routePath = "../app/api/admin/loot-pool/refresh-items/route.ts";
+    const denied = await loadAdminRoute<typeof import("../app/api/admin/loot-pool/refresh-items/route.ts")>(database, routePath, {
+      "@/server/admin-api": { requireAdminApi: async () => ({ ok: false, response: Response.json({}, { status: 403 }) }) },
+      "@/server/mongodb": { getDatabase: () => assert.fail("Unauthorized refresh must not access the database") },
+    });
+    assert.equal((await denied.POST()).status, 403);
+    const failed = await loadAdminRoute<typeof denied>(database, routePath, {
+      "@/server/item-drop-chance": { refreshItemValuesAndDropChances: async () => { throw new Error("refresh interrupted"); } },
+    });
+    assert.equal((await failed.POST()).status, 500);
+    const route = await loadAdminRoute<typeof denied>(database, routePath);
+    assert.deepEqual(await (await route.POST()).json(), { status: "ok", scanned: 0, updated: 0, skipped: 0 });
+  });
+
+  await t.test("configuration saves and renderer changes automatically refresh existing values and current odds", async () => {
+    const database = client.db("automatic-config-refresh");
+    const artwork = await seed(database);
+    const [original] = await generateDailyDrop(database, "player", 50, {
+      itemCount: 1, targetArtworkId: artwork._id,
+      generationMap: { rarity: config.rarityWeights, foil: 1, mint: 1, unlocked: 0, cardStyle: 1, cardStyles: { legacy: 1 } },
+    });
+    const settings = await loadAdminRoute<typeof import("../app/api/admin/gameplay-settings/route.ts")>(
+      database, "../app/api/admin/gameplay-settings/route.ts",
+    );
+    const metadata = await database.collection<{ _id: string; loot_data: LootData }>("metadata").findOne({ _id: "loot-data" });
+    const ranges = Object.fromEntries(Object.entries(metadata!.loot_data.rarity_values)
+      .map(([rarity, range]) => [rarity, { min: range.min * 10, max: range.max * 10 }]));
+    const body = {
+      debugEnabled: false, actual: { ...config, foilProbability: 0.5 },
+      debug: DEFAULT_DEBUG_GAMEPLAY_CONFIG, rarityValues: ranges,
+    };
+    const items = database.collection<GameItem>("items");
+    for (const debugEnabled of [false, true]) {
+      body.debugEnabled = debugEnabled;
+      const response = await settings.PATCH(new Request("http://localhost", { method: "PATCH", body: JSON.stringify(body) }));
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).itemRefresh.updated, 1);
+      const saved = await items.findOne({ _id: original._id });
+      assert.notEqual(saved?.drop_chance_coefficient, original.drop_chance_coefficient);
+      assert.equal(saved?.original_drop_chance_coefficient, original.original_drop_chance_coefficient);
+      assert.deepEqual(saved?.values, gameplay.calculateItemValues(original, artwork, { ...metadata!.loot_data, rarity_values: ranges as LootData["rarity_values"] }));
+      assert.equal(saved?.mint_value_multiplier, original.mint_value_multiplier);
+      assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(database), { scanned: 1, updated: 0, skipped: 0 });
+    }
+    const beforeStyle = await items.findOne({ _id: original._id });
+    const renderers = await loadAdminRoute<typeof import("../app/api/admin/card-renderers/[id]/route.ts")>(
+      database, "../app/api/admin/card-renderers/[id]/route.ts",
+    );
+    assert.equal((await renderers.PATCH(new Request("http://localhost", {
+      method: "PATCH", body: JSON.stringify({ active: false }),
+    }), { params: Promise.resolve({ id: "postcard" }) })).status, 200);
+    assert.notEqual((await items.findOne({ _id: original._id }))?.drop_chance_coefficient, beforeStyle?.drop_chance_coefficient);
+    assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(database), { scanned: 1, updated: 0, skipped: 0 });
+  });
+
+  await t.test("new uploads and imported approvals refresh the existing artwork pool", async () => {
+    const database = client.db("new-artwork-refresh");
+    await seed(database);
+    await database.collection("artists").insertOne({ _id: "artist", artist_name: "Artist" });
+    const [original] = await generateDailyDrop(database, "player", 0, {
+      itemCount: 1, targetArtworkId: "art",
+      generationMap: { rarity: config.rarityWeights, foil: 0, mint: 0, unlocked: 0, cardStyle: 0 },
+    });
+    const image = { variants: { full: { width: 100, height: 100 } } };
+    const upload = await loadAdminRoute<typeof import("../app/api/admin/artworks/route.ts")>(
+      database, "../app/api/admin/artworks/route.ts", {
+        "@/server/artwork-storage": { publishArtworkUpload: async () => image },
+      },
+    );
+    const draft = { artist_id: "artist", title: "New artwork", date: 2026, genre: "Test", medium: "Oil", rarity: "common", height: 100, active: true };
+    const form = new FormData();
+    form.set("image", new File(["fixture"], "fixture.png", { type: "image/png" }));
+    form.set("metadata", JSON.stringify(draft));
+    const response = await upload.POST(new Request("http://localhost", { method: "POST", body: form }));
+    assert.equal(response.status, 201, await response.clone().text());
+    const items = database.collection<GameItem>("items");
+    const afterUpload = await items.findOne({ _id: original._id });
+    assert.ok(afterUpload!.drop_chance_coefficient! < original.drop_chance_coefficient!);
+    const submissionId = "imported-artwork-12345678";
+    await database.collection("artwork_submissions").insertOne({
+      _id: submissionId, status: "pending", image: { variants: image, sources: [] },
+    });
+    const approval = await loadAdminRoute<typeof import("../app/api/admin/artwork-submissions/[id]/approve/route.ts")>(
+      database, "../app/api/admin/artwork-submissions/[id]/approve/route.ts",
+    );
+    assert.equal((await approval.POST(new Request("http://localhost", {
+      method: "POST", body: JSON.stringify(draft),
+    }), { params: Promise.resolve({ id: submissionId }) })).status, 200);
+    const afterApproval = await items.findOne({ _id: original._id });
+    assert.ok(afterApproval!.drop_chance_coefficient! < afterUpload!.drop_chance_coefficient!);
+    assert.equal(afterApproval?.original_drop_chance_coefficient, original.original_drop_chance_coefficient);
+    assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(database), { scanned: 1, updated: 0, skipped: 0 });
+  });
+
+  await t.test("effect edits, artwork activation and seasonal configuration use the same refresh", async () => {
+    const database = client.db("automatic-effect-refresh");
+    const artwork = await seed(database);
+    const masterpiece: Artwork = { ...artwork, _id: "masterpiece", rarity: "masterpiece", effect_id: "mint-effect" };
+    const effect: ArtworkEffect = {
+      _id: "mint-effect", effect_type: "masterpiece", code: MASTERPIECE_EFFECT_CODES.preservationMint,
+      active: true, title: "Test", description: "Test", flavor_text: "Test",
+      linked_attributes: ["attr-0"], parameters: {},
+    };
+    await database.collection<Artwork>("artworks").insertOne(masterpiece);
+    await database.collection<ArtworkEffect>("artwork_effects").insertOne(effect);
+    await database.collection("artists").insertOne({ _id: "artist", artist_name: "Artist" });
+    const [original] = await generateDailyDrop(database, "player", 50, {
+      itemCount: 1, targetArtworkId: masterpiece._id,
+      generationMap: { rarity: config.rarityWeights, foil: 0, mint: 0, unlocked: 0, cardStyle: 0 },
+    });
+    assert.equal(original.mint, true);
+    const effectsBase = await loadAdminRoute<typeof import("../app/api/admin/legendary-attributes/route.ts")>(
+      database, "../app/api/admin/legendary-attributes/route.ts",
+    );
+    const effects = await loadAdminRoute<typeof import("../app/api/admin/legendary-attributes/[id]/route.ts")>(
+      database, "../app/api/admin/legendary-attributes/[id]/route.ts", { "../route": effectsBase },
+    );
+    const effectResponse = await effects.PATCH(new Request("http://localhost", {
+      method: "PATCH",
+      body: JSON.stringify({
+        effectType: "masterpiece", code: "TEST_OTHER_EFFECT", linkedAttributes: ["attr-0"],
+        active: true, title: "Test", description: "Test", flavorText: "Test", parameters: {},
+      }),
+    }), { params: Promise.resolve({ id: effect._id }) });
+    assert.equal(effectResponse.status, 200);
+    const items = database.collection<GameItem>("items");
+    assert.equal((await items.findOne({ _id: original._id }))?.drop_chance_coefficient,
+      original.drop_chance_coefficient! * config.mintProbability);
+
+    const catalog = await loadArtworkRoute(database);
+    for (const active of [false, true]) {
+      const response = await catalog.PATCH(new Request("http://localhost", {
+        method: "PATCH", body: JSON.stringify({ ...masterpiece, active }),
+      }), { params: Promise.resolve({ id: masterpiece._id }) });
+      assert.equal(response.status, 200);
+      const saved = await items.findOne({ _id: original._id });
+      assert.equal(saved?.drop_chance_coefficient, active
+        ? original.drop_chance_coefficient! * config.mintProbability : 0);
+      assert.equal(saved?.original_drop_chance_coefficient, original.original_drop_chance_coefficient);
+    }
+
+    await items.updateOne({ _id: original._id }, { $set: { "values.actual": -1 } });
+    const seasonal = await loadAdminRoute<typeof import("../app/api/admin/seasonal-artwork/route.ts")>(
+      database, "../app/api/admin/seasonal-artwork/route.ts",
+    );
+    assert.equal((await seasonal.PATCH(new Request("http://localhost", {
+      method: "PATCH",
+      body: JSON.stringify({ selections: { common: null, uncommon: null, rare: null, legendary: null, masterpiece: masterpiece._id } }),
+    }))).status, 200);
+    const saved = await items.findOne({ _id: original._id });
+    assert.deepEqual(saved?.values, original.values);
+    assert.equal(saved?.seasonal, original.seasonal);
+    assert.equal(saved?.original_drop_chance_coefficient, original.original_drop_chance_coefficient);
+    assert.deepEqual(await dropChances.refreshItemValuesAndDropChances(database), { scanned: 1, updated: 0, skipped: 0 });
+  });
+
   await t.test("new rare private auction stock stays unrevealed while public stock remains known", async () => {
     const database = client.db("auction-stock-reveal-state");
     await seed(database);
@@ -504,7 +842,7 @@ test("stored drop odds follow live configuration, generation, mutations and prod
     await database.collection<ArtworkEffect>("artwork_effects").insertOne({
       _id: "legendary-test", effect_type: "legendary", code: "legendary-test",
       active: true, title: "Test effect", description: "Test",
-      flavor_text: "", linked_attributes: ["attr-0"], parameters: {},
+      flavor_text: "", linked_attributes: ["attr-0", "attr-1"], parameters: {},
     });
     await database.collection("metadata").updateOne({ _id: "gameplay-settings" }, {
       $set: { "gameplay.configs.actual.offer_reveal_thresholds": { level1: 0, level2: 0, level3: 0 } },

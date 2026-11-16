@@ -8,21 +8,14 @@ import {
 } from "@/server/artwork-storage";
 import { deleteCommunityReactions } from "@/server/community-reaction-cleanup";
 import {
-  calculateItemValues,
   type Artwork,
-  type GameItem,
   type LootData,
 } from "@/server/gameplay";
 import { withLeastRepresentedArtworkEffect, type ArtworkEffect } from "@/server/artwork-effects";
-import { getRerollCost } from "@/server/item-reroll";
 import { getDatabase } from "@/server/mongodb";
 import { validateArtworkImageAdjustments, validateArtworkInput } from "@/server/artwork-create-input";
 import { withLeastRepresentedRareSpecialAttribute } from "@/server/rare-special-attributes";
-import {
-  backfillItemDropChances,
-  calculateItemDropChance,
-  getItemDropChanceContext,
-} from "@/server/item-drop-chance";
+import { refreshItemValuesAndDropChances } from "@/server/item-drop-chance";
 
 type EditableArtwork = Artwork & {
   image_width?: number;
@@ -99,7 +92,7 @@ export async function DELETE(
     );
   }
   await deleteCommunityReactions(database, "artwork", [id]);
-  if (artwork.active) await backfillItemDropChances(database, [artwork.rarity]);
+  if (artwork.active) await refreshItemValuesAndDropChances(database, [artwork.rarity]);
   console.info("Deleted artwork catalog record", {
     artworkId: id,
     title: artwork.title,
@@ -316,14 +309,8 @@ async function updateArtwork(
     updated_at: new Date(),
     updated_by: reviewer,
   };
-  const items =
-    rarityChanged || valueScaleChanged
-      ? await database
-          .collection<GameItem>("items")
-          .find({ artwork_id: id })
-          .toArray()
-      : [];
-  const affectedRarities = rarityChanged || valueScaleChanged || updatedArtwork.active !== existing.active
+  const affectedRarities = rarityChanged || valueScaleChanged ||
+    updatedArtwork.active !== existing.active || artworkEffectId !== existing.effect_id
     ? [...new Set([existing.rarity, rarity])]
     : [];
   const artworkFields = valueScaleOnly ? {
@@ -451,64 +438,18 @@ async function updateArtwork(
       { status: 409 },
     );
   }
+  let refreshedItemCount = 0;
   try {
-    if (items.length > 0) {
-      const dropChanceContext = await getItemDropChanceContext(database);
-      await database.collection<GameItem>("items").bulkWrite(
-        items.map((item) => ({
-          updateOne: {
-            filter: { _id: item._id, artwork_id: id },
-            update: {
-              $set: {
-                ...calculateItemDropChance(item, updatedArtwork, dropChanceContext),
-                values: calculateItemValues(
-                  item,
-                  updatedArtwork,
-                  metadata.loot_data,
-                ),
-                reroll_cost: getRerollCost(
-                  item,
-                  rarity,
-                  metadata.loot_data,
-                ),
-              },
-            },
-          },
-        })),
-      );
+    if (affectedRarities.length > 0) {
+      refreshedItemCount = (await refreshItemValuesAndDropChances(database, affectedRarities)).updated;
     }
-    if (affectedRarities.length > 0) await backfillItemDropChances(database, affectedRarities);
   } catch (error) {
     const restored = await restoreArtwork();
     let itemsRestored = true;
     try {
-      if (items.length > 0) {
-        const dropChanceContext = await getItemDropChanceContext(database);
-        const rollback = await database.collection<GameItem>("items").bulkWrite(
-          items.map((item) => ({
-            updateOne: {
-              filter: { _id: item._id, artwork_id: id },
-              update: {
-                $set: {
-                  ...calculateItemDropChance(item, existing, dropChanceContext),
-                  values: calculateItemValues(
-                    item,
-                    existing,
-                    metadata.loot_data,
-                  ),
-                  reroll_cost: getRerollCost(
-                    item,
-                    existing.rarity,
-                    metadata.loot_data,
-                  ),
-                },
-              },
-            },
-          })),
-        );
-        itemsRestored = rollback.matchedCount === items.length;
+      if (affectedRarities.length > 0) {
+        await refreshItemValuesAndDropChances(database, affectedRarities);
       }
-      if (affectedRarities.length > 0) await backfillItemDropChances(database, affectedRarities);
     } catch {
       itemsRestored = false;
     }
@@ -534,8 +475,8 @@ async function updateArtwork(
     artwork: savedArtwork,
     message: approving
       ? `Accepted ${title}.`
-      : items.length
-        ? `Updated ${title} and recalculated ${items.length} item${items.length === 1 ? "" : "s"}.`
+      : refreshedItemCount
+        ? `Updated ${title} and recalculated ${refreshedItemCount} item${refreshedItemCount === 1 ? "" : "s"}.`
         : `Updated ${title}.`,
   });
 }

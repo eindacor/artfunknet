@@ -7,6 +7,7 @@ import {
 } from "@/server/seasonal-artwork";
 import type { Artwork, ArtworkRarity, LootData } from "@/server/gameplay";
 import { getDatabase } from "@/server/mongodb";
+import { refreshItemValuesAndDropChances } from "@/server/item-drop-chance";
 
 type SeasonalArtworkRequest = {
   selections?: unknown;
@@ -58,6 +59,7 @@ export async function PATCH(request: Request) {
     );
   }
 
+  await refreshItemValuesAndDropChances(database);
   return NextResponse.json({
     status: "ok",
     selections: selections.value,

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { AnyBulkWriteOperation, Db } from "mongodb";
 
 import type { ArtworkEffect } from "./artwork-effects.ts";
@@ -8,6 +9,7 @@ import {
 import { getGameplaySettings, type GameplayConfig } from "./game-settings.ts";
 import {
   ARTWORK_RARITIES,
+  calculateItemValues,
   getArtworkGenerationWeight,
   getRarityMap,
   PLAYER_LEVEL_MAX,
@@ -18,6 +20,7 @@ import {
 } from "./gameplay.ts";
 import { MASTERPIECE_EFFECT_CODES } from "./masterpiece-effects.ts";
 import { formatItemDropChance } from "./item-drop-chance-format.ts";
+import { getRerollCost } from "./item-reroll.ts";
 
 type DropChanceItem = Pick<
   GameItem,
@@ -143,47 +146,158 @@ export async function getItemDropChanceUpdate(
 }
 
 export async function backfillItemDropChances(database: Db, rarities?: readonly ArtworkRarity[]) {
-  const context = await getItemDropChanceContext(database);
+  const { updated } = await withItemRefreshLock(
+    database, renew => refreshItems(database, rarities, false, renew),
+  );
+  return { updated };
+}
+
+export async function refreshItemValuesAndDropChances(
+  database: Db,
+  rarities?: readonly ArtworkRarity[],
+) {
+  return withItemRefreshLock(
+    database, renew => refreshItems(database, rarities, true, renew),
+  );
+}
+
+async function withItemRefreshLock<T>(
+  database: Db,
+  operation: (renew: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const locks = database.collection<{
+    _id: string;
+    owner?: string;
+    expires_at?: Date;
+  }>("metadata");
+  const id = "item-values-drop-chance-refresh";
+  const owner = randomUUID();
+  const leaseMs = 5 * 60 * 1000;
+  const deadline = Date.now() + leaseMs * 2;
+  let acquired = false;
+  while (Date.now() < deadline) {
+    const now = new Date();
+    try {
+      const lock = await locks.findOneAndUpdate({
+        _id: id,
+        $or: [{ owner: { $exists: false } }, { expires_at: { $lte: now } }],
+      }, {
+        $set: { owner, expires_at: new Date(now.getTime() + leaseMs) },
+      }, { upsert: true, returnDocument: "after" });
+      acquired = lock?.owner === owner;
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+    }
+    if (acquired) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (!acquired) throw new Error("Another item refresh is still running. Try again shortly.");
+  try {
+    return await operation(async () => {
+      const renewed = await locks.updateOne(
+        { _id: id, owner },
+        { $set: { expires_at: new Date(Date.now() + leaseMs) } },
+      );
+      if (renewed.matchedCount !== 1) throw new Error("The item refresh lock expired. Run the refresh again.");
+    });
+  } finally {
+    await locks.updateOne({ _id: id, owner }, { $unset: { owner: "", expires_at: "" } });
+  }
+}
+
+async function refreshItems(
+  database: Db,
+  rarities: readonly ArtworkRarity[] | undefined,
+  refreshValues: boolean,
+  renewLock: () => Promise<void>,
+) {
   const artworks = await database.collection<Artwork>("artworks")
     .find(rarities ? { rarity: { $in: [...rarities] } } : {})
-    .project<Pick<Artwork, "_id" | "rarity" | "effect_id">>({
+    .project<Artwork>({
       rarity: 1,
       effect_id: 1,
+      value_scale: 1,
     })
     .toArray();
   const artworkById = new Map(artworks.map((artwork) => [artwork._id, artwork]));
   const items = database.collection<GameItem>("items");
-  let operations: AnyBulkWriteOperation<GameItem>[] = [];
-  let updated = 0;
-  for await (const item of items.find(rarities ? { artwork_id: { $in: [...artworkById.keys()] } } : {}).project<GameItem>({
-    artwork_id: 1,
-    foil: 1,
-    unlocked: 1,
-    mint: 1,
-    seasonal: 1,
-    card_renderer: 1,
-    odds: 1,
-    drop_chance_coefficient: 1,
-  })) {
-    const artwork = artworkById.get(item.artwork_id);
-    if (!artwork) {
-      throw new Error(`Item ${item._id} references missing artwork ${item.artwork_id}.`);
-    }
-    const chance = calculateItemDropChance(item, artwork, context);
-    if (
-      item.drop_chance_coefficient === chance.drop_chance_coefficient &&
-      item.odds === chance.odds
-    ) continue;
-    operations.push({
-      updateOne: { filter: { _id: item._id }, update: { $set: chance } },
+  const inputFields = [
+    "artwork_id", "foil", "unlocked", "mint", "seasonal", "card_renderer", "odds",
+    ...(refreshValues ? [
+      "condition", "mint_value_multiplier", "attributes", "lottery", "original",
+      "vintage", "level", "roll_count",
+    ] as const : []),
+  ] as const;
+  const cursor = items.find(rarities ? { artwork_id: { $in: [...artworkById.keys()] } } : {})
+    .project<GameItem>({
+      ...Object.fromEntries(inputFields.map(field => [field, 1])),
+      drop_chance_coefficient: 1,
+      ...(refreshValues ? { values: 1, reroll_cost: 1 } : {}),
     });
-    if (operations.length === 500) {
-      updated += (await items.bulkWrite(operations)).modifiedCount;
-      operations = [];
+  let scanned = 0;
+  let updated = 0;
+  let skipped = 0;
+  let operations: AnyBulkWriteOperation<GameItem>[] = [];
+  async function flush() {
+    if (operations.length === 0) return;
+    await renewLock();
+    const result = await items.bulkWrite(operations, { ordered: false });
+    updated += result.modifiedCount;
+    skipped += operations.length - result.matchedCount;
+    operations = [];
+  }
+  try {
+    if (!(await cursor.hasNext())) return { scanned, updated, skipped };
+    const [context, metadata] = await Promise.all([
+      getItemDropChanceContext(database),
+      refreshValues
+        ? database.collection<{ _id: string; loot_data: LootData }>("metadata")
+            .findOne({ _id: "loot-data" })
+        : null,
+    ]);
+    if (refreshValues && !metadata) throw new Error("Loot metadata is not configured.");
+    for await (const item of cursor) {
+      scanned += 1;
+      const artwork = artworkById.get(item.artwork_id);
+      if (!artwork) {
+        throw new Error(`Item ${item._id} references missing artwork ${item.artwork_id}.`);
+      }
+      const chance = calculateItemDropChance(item, artwork, context);
+      const values = metadata ? calculateItemValues(item, artwork, metadata.loot_data) : null;
+      const rerollCost = metadata ? getRerollCost(item, artwork.rarity, metadata.loot_data) : null;
+      if (
+        item.drop_chance_coefficient === chance.drop_chance_coefficient &&
+        item.odds === chance.odds &&
+        (!values || (
+          Object.entries(values).every(([key, value]) => item.values?.[key as keyof GameItem["values"]] === value) &&
+          item.reroll_cost === rerollCost
+        ))
+      ) {
+        if (scanned % 500 === 0) await renewLock();
+        continue;
+      }
+      operations.push({
+        updateOne: {
+          filter: {
+            _id: item._id,
+            ...Object.fromEntries(inputFields.map(field => [
+              field, item[field] ?? { $exists: false },
+            ])),
+          },
+          update: {
+            $set: {
+              ...chance,
+              ...(values && rerollCost !== null ? { values, reroll_cost: rerollCost } : {}),
+            },
+          },
+        },
+      });
+      if (operations.length === 500) await flush();
+      else if (scanned % 500 === 0) await renewLock();
     }
+    await flush();
+    return { scanned, updated, skipped };
+  } finally {
+    await cursor.close();
   }
-  if (operations.length > 0) {
-    updated += (await items.bulkWrite(operations)).modifiedCount;
-  }
-  return { updated };
 }

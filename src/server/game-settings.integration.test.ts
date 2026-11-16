@@ -8,6 +8,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import ts from "typescript";
 import * as settingsCore from "./game-settings.ts";
 import * as rarityValues from "./rarity-values.ts";
+import * as itemDropChance from "./item-drop-chance.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -47,6 +48,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
       "@/server/game-settings": settingsCore,
       "@/server/mongodb": { getDatabase: async () => database },
       "@/server/rarity-values": rarityValues,
+      "@/server/item-drop-chance": itemDropChance,
     };
     return runInNewContext(`${code}\nexports`, {
       exports: {}, Date,

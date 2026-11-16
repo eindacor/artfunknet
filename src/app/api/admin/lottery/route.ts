@@ -1,21 +1,19 @@
 import { NextResponse } from "next/server";
 import type { UpdateResult } from "mongodb";
-import { assignItemSerialNumbers, isOriginalItemConflict } from "@/server/item-serials";
-import { getItemDropChanceUpdate } from "@/server/item-drop-chance";
+import { isOriginalItemConflict } from "@/server/item-serials";
 
 import { getCardCosmetic } from "@/components/item-cards/catalog";
 import { requireAdminApi } from "@/server/admin-api";
 import { deleteCommunityReactions } from "@/server/community-reaction-cleanup";
 import { getGameplaySettings } from "@/server/game-settings";
 import {
-  calculateItemValues,
-  getItemAttributes,
+  ItemGenerationError,
   type Artwork,
   type GameItem,
   type ItemAttribute,
   type LootData,
 } from "@/server/gameplay";
-import { getRerollCost } from "@/server/item-reroll";
+import { buildUpdatedPrizeItem } from "@/server/prize-item-generation";
 import {
   ensureRaffleState,
   generateRafflePrize,
@@ -144,42 +142,31 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const regenerateAttributes =
-    item.artwork_id !== artwork._id || item.unlocked !== body.unlocked;
-  const nextItem: GameItem = {
-    ...item,
-    artwork_id: artwork._id,
-    condition: body.mint ? 1 : body.condition,
-    mint: body.mint,
-    mint_value_multiplier: body.mint
-      ? settings.active.mintValueMultiplier
-      : 1,
-    foil: body.foil,
-    unlocked: body.unlocked,
-    seasonal: body.seasonal,
-    lottery: body.potency,
-    level: body.itemLevel,
-    attributes: regenerateAttributes
-      ? getItemAttributes(artwork, body.unlocked, attributes)
-      : item.attributes,
-    artwork_overrides:
-      item.artwork_id === artwork._id ? item.artwork_overrides : undefined,
-    misprint: item.artwork_id === artwork._id ? item.misprint : false,
-  };
-  nextItem.card_renderer = cardRenderer.id;
-  Object.assign(nextItem, await getItemDropChanceUpdate(database, nextItem, artwork));
-  nextItem.values = calculateItemValues(
-    nextItem,
-    { ...artwork, ...nextItem.artwork_overrides },
-    metadata.loot_data,
-  );
-  nextItem.reroll_cost = getRerollCost(
-    nextItem,
-    artwork.rarity,
-    metadata.loot_data,
-  );
-  if (item.artwork_id !== artwork._id) {
-    await assignItemSerialNumbers(database, [nextItem]);
+  let nextItem: GameItem;
+  try {
+    nextItem = await buildUpdatedPrizeItem({
+      database,
+      item,
+      artwork,
+      attributes,
+      lootData: metadata.loot_data,
+      mintValueMultiplier: settings.active.mintValueMultiplier,
+      properties: {
+        condition: body.condition,
+        mint: body.mint,
+        foil: body.foil,
+        unlocked: body.unlocked,
+        seasonal: body.seasonal,
+        lottery: body.potency,
+        itemLevel: body.itemLevel,
+        cardRenderer: cardRenderer.id,
+      },
+    });
+  } catch (error) {
+    if (error instanceof ItemGenerationError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    throw error;
   }
 
   let updated: UpdateResult<GameItem>;

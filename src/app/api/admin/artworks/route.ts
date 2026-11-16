@@ -17,6 +17,7 @@ import {
   logOperationalInfo,
 } from "@/server/operational-logging";
 import { withLeastRepresentedRareSpecialAttribute } from "@/server/rare-special-attributes";
+import { refreshItemValuesAndDropChances } from "@/server/item-drop-chance";
 
 export async function POST(request: Request) {
   const auth = await requireAdminApi();
@@ -69,6 +70,7 @@ export async function POST(request: Request) {
 
   const artworkId = randomUUID().replaceAll("-", "").slice(0, 24);
   let image: ArtworkImageRecord | undefined;
+  let artworkCreated = false;
   try {
     image = await publishArtworkUpload({ artworkId, file });
     const full = image.variants.full;
@@ -120,6 +122,8 @@ export async function POST(request: Request) {
               (attribute) => insertArtwork(undefined, attribute._id),
             )
         : await insertArtwork();
+    artworkCreated = true;
+    if (artwork.active) await refreshItemValuesAndDropChances(database, [artwork.rarity]);
     logOperationalInfo("artwork_create.completed", {
       artworkId,
       operationId,
@@ -129,7 +133,7 @@ export async function POST(request: Request) {
       { status: 201 },
     );
   } catch (error) {
-    if (image) {
+    if (image && !artworkCreated) {
       await deleteArtworkImageRecord(image).catch((cleanupError) => {
         logOperationalError("artwork_create.image_cleanup_failed", cleanupError, {
           artworkId,
@@ -143,6 +147,12 @@ export async function POST(request: Request) {
       contentType: file.type || "unknown",
       operationId,
     });
+    if (artworkCreated) {
+      return NextResponse.json({
+        artworkId,
+        error: "The artwork was added, but the item refresh did not finish. Do not upload it again; run Refresh all items from Loot pool.",
+      }, { status: 503 });
+    }
     return NextResponse.json(
       {
         error:

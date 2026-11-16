@@ -833,20 +833,25 @@ test("forging offers a direct Duper Tuesday entry only outside Tuesdays and befo
 
 test("contest admin retains editable two-prize buffers without expansion or removal controls", async () => {
   const PrizeEditor = () => null;
+  const ItemCard = () => null;
+  const legendaryAttributes = [{ id: "contest-effect", active: true }];
   const admin = await loadComponent("../app/admin/forgery-contest/forgery-contest-admin.tsx", "ForgeryContestAdmin", {
-    ItemCard: () => null, PrizeEditor,
+    ItemCard, PrizeEditor,
     PLACE_NAMES: { 1: "First place", 2: "Second place", 3: "Third place" },
     useState: (initial: unknown) => [initial, () => {}],
     useRouter: () => ({ refresh: () => {} }),
   });
   const children = elements(admin({
-    artworks: [], prizes: [], minimumBufferCount: 2,
+    artworks: [], prizes: [{ place: 1, item: { _id: "active" } }], minimumBufferCount: 2,
+    legendaryAttributes,
     nextSettlementAt: new Date().toISOString(),
     bufferPrizes: [1, 2, 3].flatMap(place => [0, 1].map(index => ({ place, item: { _id: `${place}-${index}` } }))),
   }));
   const editors = children.filter(child => child.type === PrizeEditor);
   assert.equal(editors.length, 6);
   assert.ok(editors.every(editor => editor.props.canRemove === false));
+  assert.ok(editors.every(editor => editor.props.legendaryAttributes === legendaryAttributes));
+  assert.equal(children.find(child => child.type === ItemCard)?.props.legendaryAttributes, legendaryAttributes);
   assert.ok(!children.some(child => child.type === "button" && child.props.children === "Add buffered prize"));
 });
 
@@ -856,12 +861,14 @@ test("the shared buffer editor targets the selected contest tier without changin
     foil: true, unlocked: false, mint: false, seasonal: false, card_renderer: "legacy",
   };
   for (const contestPlace of [undefined, 2]) {
+    const ItemCard = () => null;
+    const legendaryAttributes = [{ id: "prize-effect", active: true }];
     const requests: { endpoint: string; method: string; body: Record<string, unknown> }[] = [];
     const editor = await loadComponent("../app/admin/raffle-reward-form.tsx", "PrizeEditor", {
       useState: (initial: unknown) => [initial, () => {}],
       useRouter: () => ({ refresh: () => {} }),
       useCardCosmetics: () => [{ id: "legacy", name: "Legacy" }],
-      ItemCard: () => null,
+      ItemCard,
       Flag: () => null,
       fetch: async (endpoint: string, options: { method: string; body: string }) => {
         requests.push({ endpoint, method: options.method, body: JSON.parse(options.body) });
@@ -871,7 +878,9 @@ test("the shared buffer editor targets the selected contest tier without changin
     const children = elements(editor({
       artworks: [{ _id: "art", rarity: "common", title: "Artwork", artist: "Artist" }],
       canRemove: true, contestPlace, index: 0, prize: { item: work, potency: 4 },
+      legendaryAttributes,
     }));
+    assert.equal(children.find(child => child.type === ItemCard)?.props.legendaryAttributes, legendaryAttributes);
     const button = (label: string) => children.find(child => child.type === "button" && child.props.children === label)!;
     await (button("Save and refresh preview").props.onClick as () => Promise<void>)();
     await (button("Remove from buffer").props.onClick as () => Promise<void>)();
@@ -884,5 +893,26 @@ test("the shared buffer editor targets the selected contest tier without changin
     assert.equal(requests[0].body.condition, 0.7);
     assert.equal(requests[0].body.potency, 4);
     assert.equal(requests[0].body.pool, "buffer");
+  }
+});
+
+test("lottery cards and buffer editors receive the unique effects catalog", async () => {
+  const ItemCard = () => null;
+  const PrizeEditor = () => null;
+  const legendaryAttributes = [{ id: "prize-effect", active: true }];
+  const form = await loadComponent("../app/admin/raffle-reward-form.tsx", "RaffleRewardForm", {
+    ItemCard, PrizeEditor,
+    useState: (initial: unknown) => [initial, () => {}],
+    useRouter: () => ({ refresh: () => {} }),
+  });
+  const prize = { item: { _id: "prize" }, potency: 1 };
+  const children = elements(form({
+    artworks: [], prizes: [prize], bufferPrizes: [prize], minimumBufferCount: 3,
+    nextDrawAt: new Date().toISOString(), legendaryAttributes,
+  }));
+  for (const component of [ItemCard, PrizeEditor]) {
+    const child = children.find(child => child.type === component);
+    assert.ok(child);
+    assert.equal(child.props.legendaryAttributes, legendaryAttributes);
   }
 });

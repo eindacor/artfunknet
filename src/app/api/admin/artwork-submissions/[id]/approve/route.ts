@@ -22,6 +22,7 @@ import {
   logOperationalInfo,
 } from "@/server/operational-logging";
 import { withLeastRepresentedRareSpecialAttribute } from "@/server/rare-special-attributes";
+import { refreshItemValuesAndDropChances } from "@/server/item-drop-chance";
 
 const RARITIES = [
   "common",
@@ -316,6 +317,15 @@ export async function POST(
     }
   }
 
+  try {
+    await refreshItemValuesAndDropChances(database, [validation.value.rarity]);
+  } catch (error) {
+    logOperationalError("artwork_approval.item_refresh_failed", error, { artworkId, operationId });
+    return NextResponse.json({
+      artwork_id: artworkId,
+      error: "The artwork was approved, but the item refresh did not finish. Run Refresh all items from Loot pool.",
+    }, { status: 503 });
+  }
   logOperationalInfo("artwork_approval.completed", {
     artworkId,
     operationId,

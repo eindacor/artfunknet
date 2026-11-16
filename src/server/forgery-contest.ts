@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 
 import type { Db } from "mongodb";
 
-import { getArtworkEffect } from "./artwork-effects.ts";
 import { deleteCommunityReactions } from "./community-reaction-cleanup.ts";
 import {
   getDailyEventDayIndex,
@@ -13,9 +12,8 @@ import { getForgeryContestSchedule, type ForgeryContestPhase } from "./forgery-c
 import { recordEconomyMetricsSafely } from "./economy-metrics.ts";
 import { getGameplaySettings, type GameplayConfig } from "./game-settings.ts";
 import {
-  calculateItemValues,
   generateDailyDrop,
-  getItemAttributes,
+  ItemGenerationError,
   type Artwork,
   type ArtworkRarity,
   type GameItem,
@@ -27,9 +25,11 @@ import {
   hydrateGameItems,
   type HydratedGameItem,
 } from "./item-artwork.ts";
-import { getItemDropChanceUpdate } from "./item-drop-chance.ts";
-import { getRerollCost } from "./item-reroll.ts";
-import { assignItemSerialNumbers, isOriginalItemConflict } from "./item-serials.ts";
+import { isOriginalItemConflict } from "./item-serials.ts";
+import {
+  buildUpdatedPrizeItem,
+  type PrizeItemProperties,
+} from "./prize-item-generation.ts";
 import {
   createPlayerNotification,
   type PlayerNotification,
@@ -61,15 +61,8 @@ export type ForgeryContestPrizeView = {
   item: HydratedGameItem;
 };
 
-export type ForgeryContestPrizeProperties = {
+export type ForgeryContestPrizeProperties = Omit<PrizeItemProperties, "lottery"> & {
   artworkId: string;
-  condition: number;
-  itemLevel: number;
-  foil: boolean;
-  unlocked: boolean;
-  mint: boolean;
-  seasonal: boolean;
-  cardRenderer: string;
 };
 
 export type ForgeryContestItemSnapshot = HydratedGameItem;
@@ -796,40 +789,22 @@ export async function updateForgeryContestBufferedPrize(
         "Duper Tuesday prize data is unavailable.", 404,
       );
     }
-    const regenerateAttributes =
-      item.artwork_id !== artwork._id || item.unlocked !== properties.unlocked;
-    const nextItem: GameItem = {
-      ...item,
-      artwork_id: artwork._id,
-      condition: properties.mint ? 1 : properties.condition,
-      level: properties.itemLevel,
-      foil: properties.foil,
-      unlocked: properties.unlocked,
-      mint: properties.mint,
-      mint_value_multiplier: properties.mint ? settings.active.mintValueMultiplier : 1,
-      seasonal: properties.seasonal,
-      card_renderer: properties.cardRenderer,
-      attributes: regenerateAttributes
-        ? getItemAttributes(
-            artwork, properties.unlocked, attributes,
-            await getArtworkEffect(database, artwork),
-          )
-        : item.attributes,
-      artwork_overrides:
-        item.artwork_id === artwork._id ? item.artwork_overrides : undefined,
-      misprint: item.artwork_id === artwork._id ? item.misprint : false,
-    };
-    Object.assign(
-      nextItem, await getItemDropChanceUpdate(database, nextItem, artwork),
-    );
-    nextItem.values = calculateItemValues(
-      nextItem, { ...artwork, ...nextItem.artwork_overrides }, metadata.loot_data,
-    );
-    nextItem.reroll_cost = getRerollCost(
-      nextItem, artwork.rarity, metadata.loot_data,
-    );
-    if (item.artwork_id !== artwork._id) {
-      await assignItemSerialNumbers(database, [nextItem]);
+    let nextItem: GameItem;
+    try {
+      nextItem = await buildUpdatedPrizeItem({
+        database,
+        item,
+        artwork,
+        attributes,
+        lootData: metadata.loot_data,
+        mintValueMultiplier: settings.active.mintValueMultiplier,
+        properties,
+      });
+    } catch (error) {
+      if (error instanceof ItemGenerationError) {
+        throw new ForgeryContestError(error.message, 400);
+      }
+      throw error;
     }
     try {
       const updated = await database.collection<GameItem>("items").replaceOne(

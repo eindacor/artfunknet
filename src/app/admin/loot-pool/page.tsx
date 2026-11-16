@@ -5,6 +5,7 @@ import { getDatabase } from "@/server/mongodb";
 import GameplaySettingsForm from "../gameplay-settings-form";
 import LootPoolArtworks, { type ArtworkEffectDistribution } from "./loot-pool-artworks";
 import type { DistributionArtwork } from "./artwork-value-distribution";
+import RefreshItems from "./refresh-items";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +45,7 @@ export default async function LootPoolPage() {
         </p>
       </div>
       <div className="grid gap-5">
+        <RefreshItems />
         <GameplaySettingsForm
           initialRarityValues={lootMetadata.loot_data.rarity_values}
           initialSettings={settings}

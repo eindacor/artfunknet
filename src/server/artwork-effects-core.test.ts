@@ -119,3 +119,39 @@ test("masterpiece generation always produces five total attributes", () => {
     5,
   );
 });
+
+test("legendary generation reserves its effect's two special attributes", () => {
+  const attributes = Array.from({ length: 8 }, (_, index) => ({
+    _id: `attribute-${index}`, active: true,
+  })) as ItemAttribute[];
+  for (const unlocked of [false, true]) {
+    const result = getItemAttributes(
+      { _id: "legendary-art", rarity: "legendary", special_attributes: ["attribute-7"] } as Artwork,
+      unlocked,
+      attributes,
+      { effect_type: "legendary", linked_attributes: ["attribute-0", "attribute-1"] },
+    );
+    assert.deepEqual(result.special.map(attribute => attribute._id), ["attribute-0", "attribute-1"]);
+    assert.equal(result.locked.length, unlocked ? 0 : 1);
+    assert.equal(result.unlocked.length, unlocked ? 2 : 1);
+    const all = [...result.special, ...result.locked, ...result.unlocked];
+    assert.equal(new Set(all.map(attribute => attribute._id)).size, 4);
+    assert.ok(result.special.every(attribute => attribute.value! >= 0.8));
+  }
+});
+
+test("generation rejects missing, mismatched and unavailable special attributes", () => {
+  const artwork = {
+    _id: "legendary-art", rarity: "legendary", special_attributes: ["legacy"],
+  } as Artwork;
+  const attributes = Array.from({ length: 8 }, (_, index) => ({
+    _id: `attribute-${index}`, active: true,
+  })) as ItemAttribute[];
+  assert.throws(() => getItemAttributes(artwork, false, attributes), /no active matching effect/);
+  assert.throws(() => getItemAttributes(artwork, false, attributes, {
+    effect_type: "masterpiece", linked_attributes: ["attribute-0"],
+  }), /no active matching effect/);
+  assert.throws(() => getItemAttributes(artwork, false, attributes, {
+    effect_type: "legendary", linked_attributes: ["attribute-0", "inactive"],
+  }), /special attribute inactive is unavailable/);
+});

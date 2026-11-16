@@ -189,3 +189,37 @@ test("admin-created items require drop-valid attribute counts", () => {
     /normally generated item/,
   );
 });
+
+test("admin-created legendary and masterpiece items use the same effect links as drops", () => {
+  const allAttributes = Array.from({ length: 7 }, (_, index) => ({
+    ...attributes[0], _id: `attribute-${index}`,
+  }));
+  for (const rarity of ["legendary", "masterpiece"] as const) {
+    const specialIds = rarity === "legendary"
+      ? ["attribute-0", "attribute-1"] as [string, string]
+      : ["attribute-0"] as [string];
+    const options = {
+      artwork: { ...artwork, rarity, special_attributes: ["legacy-attribute"] },
+      attributes: allAttributes,
+      customization: {
+        ...customization,
+        attributes: {
+          locked: [],
+          unlocked: Array.from({ length: rarity === "masterpiece" ? 4 : 2 }, (_, index) => ({
+            attributeId: `attribute-${index + 2}`, value: 0.6,
+          })),
+          special: specialIds.map(attributeId => ({ attributeId, value: 0.9 })),
+        },
+      },
+      lootData,
+      mintValueMultiplier: 2,
+      owner: "player",
+    };
+    assert.throws(() => buildAdminCreatedItem(options), /no active matching effect/);
+    const item = buildAdminCreatedItem({
+      ...options,
+      effect: { effect_type: rarity, linked_attributes: specialIds },
+    });
+    assert.deepEqual(item.attributes.special.map(attribute => attribute._id), specialIds);
+  }
+});

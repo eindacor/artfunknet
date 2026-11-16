@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 
 import ItemCard from "@/components/item-cards/item-card";
 import { useCardCosmetics } from "@/components/item-cards/card-cosmetics-provider";
+import type { CardLegendaryAttribute } from "@/components/item-cards/types";
 import type { Artwork } from "@/server/gameplay";
 import type { ForgeryContestPlace } from "@/server/forgery-contest";
 import type { HydratedGameItem } from "@/server/item-artwork";
@@ -14,12 +15,14 @@ type ArtworkOption = Artwork;
 export default function RaffleRewardForm({
   artworks,
   bufferPrizes,
+  legendaryAttributes,
   minimumBufferCount,
   nextDrawAt,
   prizes,
 }: {
   artworks: ArtworkOption[];
   bufferPrizes: Array<{ item: HydratedGameItem; potency: number }>;
+  legendaryAttributes: CardLegendaryAttribute[];
   minimumBufferCount: number;
   nextDrawAt: string;
   prizes: Array<{ item: HydratedGameItem; potency: number }>;
@@ -122,7 +125,7 @@ export default function RaffleRewardForm({
             <h3>Prize {index + 1}</h3>
             <ItemCard
               item={prize.item}
-              legendaryAttributes={[]}
+              legendaryAttributes={legendaryAttributes}
               permissions={{
                 canManageItem: false,
                 canCustomizeCosmetic: false,
@@ -139,6 +142,7 @@ export default function RaffleRewardForm({
             canRemove={bufferPrizes.length > minimumBufferCount}
             index={index}
             key={`${prize.item._id}:${prize.potency}:${JSON.stringify(prize.item)}`}
+            legendaryAttributes={legendaryAttributes}
             prize={prize}
           />
         ))}
@@ -152,12 +156,14 @@ export function PrizeEditor({
   canRemove,
   contestPlace,
   index,
+  legendaryAttributes,
   prize,
 }: {
   artworks: ArtworkOption[];
   canRemove: boolean;
   contestPlace?: ForgeryContestPlace;
   index: number;
+  legendaryAttributes: CardLegendaryAttribute[];
   prize: { item: HydratedGameItem; potency: number };
 }) {
   const cardCosmetics = useCardCosmetics();
@@ -371,7 +377,7 @@ export function PrizeEditor({
         <ItemCard
           item={item}
           key={JSON.stringify(item)}
-          legendaryAttributes={[]}
+          legendaryAttributes={legendaryAttributes}
           permissions={{
             canManageItem: false,
             canCustomizeCosmetic: false,

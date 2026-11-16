@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 
 import ItemCard from "@/components/item-cards/item-card";
+import type { CardLegendaryAttribute } from "@/components/item-cards/types";
 import { PrizeEditor } from "../raffle-reward-form";
 import type { ForgeryContestPlace } from "@/server/forgery-contest";
 import type { Artwork } from "@/server/gameplay";
@@ -18,12 +19,14 @@ const PLACE_NAMES: Record<ForgeryContestPlace, string> = {
 export default function ForgeryContestAdmin({
   artworks,
   bufferPrizes,
+  legendaryAttributes,
   minimumBufferCount,
   nextSettlementAt,
   prizes,
 }: {
   artworks: Artwork[];
   bufferPrizes: Array<{ place: ForgeryContestPlace; item: HydratedGameItem }>;
+  legendaryAttributes: CardLegendaryAttribute[];
   minimumBufferCount: number;
   nextSettlementAt: string;
   prizes: Array<{
@@ -95,7 +98,7 @@ export default function ForgeryContestAdmin({
             <h2>{PLACE_NAMES[place]}</h2>
             <ItemCard
               item={item}
-              legendaryAttributes={[]}
+              legendaryAttributes={legendaryAttributes}
               permissions={{
                 canManageItem: false,
                 canCustomizeCosmetic: false,
@@ -126,6 +129,7 @@ export default function ForgeryContestAdmin({
                   contestPlace={place}
                   index={index}
                   key={`${item._id}:${JSON.stringify(item)}`}
+                  legendaryAttributes={legendaryAttributes}
                   prize={{ item, potency: item.lottery }}
                 />
               ))}

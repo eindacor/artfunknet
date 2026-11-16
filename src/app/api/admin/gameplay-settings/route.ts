@@ -7,6 +7,7 @@ import {
   validateGameplayConfig,
 } from "@/server/game-settings";
 import { getDatabase } from "@/server/mongodb";
+import { refreshItemValuesAndDropChances } from "@/server/item-drop-chance";
 import {
   type RarityValueRanges,
   validateRarityValueRanges,
@@ -111,8 +112,10 @@ export async function PATCH(request: Request) {
     { upsert: true },
   );
 
+  const itemRefresh = await refreshItemValuesAndDropChances(database);
   return NextResponse.json({
     status: "ok",
+    itemRefresh,
     settings: await getGameplaySettings(database),
     rarityValues: rarityValues.value,
   });

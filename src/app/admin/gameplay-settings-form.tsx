@@ -354,9 +354,8 @@ export default function GameplaySettingsForm({
             150%. Item properties and promotion levels apply afterward.
           </p>
           <p>
-            Newly generated items use saved ranges immediately. Existing
-            items keep their stored values until an item operation recalculates
-            them.
+            Saving refreshes existing item values, reroll costs, and current
+            drop chances automatically. Original drop chances stay unchanged.
           </p>
         </div>
         <RarityValueEditor

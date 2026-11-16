@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   calculateItemValues,
+  getItemSpecialAttributeIds,
   type Artwork,
   type GameItem,
   type ItemAttribute,
@@ -178,13 +179,7 @@ function validateDropAttributeStructure(
   attributes: GameItem["attributes"],
   unlocked: boolean,
 ) {
-  const expectedSpecialIds =
-    effect &&
-    ((artwork.rarity === "legendary" && effect.effect_type === "legendary") ||
-      (artwork.rarity === "masterpiece" &&
-        effect.effect_type === "masterpiece"))
-      ? effect.linked_attributes
-      : artwork.special_attributes ?? [];
+  const expectedSpecialIds = getItemSpecialAttributeIds(artwork, effect);
   const specialIds = attributes.special.map((attribute) => attribute._id);
   if (
     specialIds.length !== expectedSpecialIds.length ||

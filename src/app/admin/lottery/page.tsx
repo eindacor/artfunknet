@@ -1,5 +1,6 @@
 import RaffleRewardForm from "../raffle-reward-form";
 
+import { getArtworkEffects } from "@/server/artwork-effects";
 import { getGameplaySettings } from "@/server/game-settings";
 import { type Artwork, type GameItem } from "@/server/gameplay";
 import {
@@ -25,7 +26,7 @@ export default async function LotteryAdminPage() {
   const settings = await getGameplaySettings(database);
   const state = await ensureRaffleState(database, settings.active);
   const allPrizes = [...state.prizes, ...state.buffer_prizes];
-  const [artworks, itemDocuments] = await Promise.all([
+  const [artworks, itemDocuments, effects] = await Promise.all([
     database
       .collection<Artwork>("artworks")
       .find({ active: true })
@@ -36,6 +37,7 @@ export default async function LotteryAdminPage() {
       .collection<GameItem>("items")
       .find({ _id: { $in: allPrizes.map((prize) => prize.item_id) } })
       .toArray(),
+    getArtworkEffects(database),
   ]);
   if (itemDocuments.length !== allPrizes.length) {
     throw new Error("Lottery items are unavailable.");
@@ -61,6 +63,14 @@ export default async function LotteryAdminPage() {
       <RaffleRewardForm
         artworks={JSON.parse(JSON.stringify(artworks)) as Artwork[]}
         bufferPrizes={serializePrizes(state.buffer_prizes)}
+        legendaryAttributes={effects.map((effect) => ({
+          id: effect._id,
+          title: effect.title,
+          description: effect.description,
+          flavorText: effect.flavor_text,
+          code: effect.code,
+          active: effect.active,
+        }))}
         minimumBufferCount={RAFFLE_DEFAULT_BUFFER_COUNT}
         nextDrawAt={state.next_draw_at}
         prizes={serializePrizes(state.prizes)}
