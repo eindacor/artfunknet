@@ -8,6 +8,10 @@ export function normalizeHex(value: string | undefined): string | null {
   return (hex.length === 3 ? [...hex].map((digit) => digit + digit).join("") : hex).toUpperCase();
 }
 
+export function getColorWheelHex(value: string | string[] | undefined): string {
+  return normalizeHex(Array.isArray(value) ? value[0] : value) ?? "FF33CC";
+}
+
 function clamp(value: number, max: number): number {
   return Math.min(max, Math.max(0, value));
 }
