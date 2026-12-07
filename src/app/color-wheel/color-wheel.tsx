@@ -113,7 +113,7 @@ export default function ColorWheel({ initialHex }: { initialHex: string }) {
     try {
       if (navigator.share) {
         try {
-          await navigator.share({ title: `#${hex} | artfunkel`, text: `Explore this color: #${hex}`, url: shareUrl });
+          await navigator.share({ url: shareUrl });
           setFeedback({ hex, message: "Color shared." });
           return;
         } catch (error) {

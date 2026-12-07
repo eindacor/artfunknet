@@ -31,7 +31,7 @@
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
   gap: clamp(24px, 4vw, 64px);
   max-width: 1520px;
@@ -47,11 +47,15 @@
   align-items: center;
 }
 
+.wheel,
+.preview {
+  width: min(100%, 620px);
+}
+
 .wheel {
-  --wheel-inset: 8%;
+  --wheel-inset: 12%;
   --marker-radius: calc(50% - var(--wheel-inset) / 2);
   position: relative;
-  width: min(100%, 82svh, 900px);
   aspect-ratio: 1;
   flex-shrink: 0;
   border-radius: 50%;
@@ -96,7 +100,6 @@
 
 .preview {
   display: flex;
-  width: min(100%, 70svh, 620px);
   aspect-ratio: 1;
   flex-direction: column;
   align-items: center;
@@ -397,22 +400,22 @@
   outline-color: currentColor;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1300px) {
   .workspace {
     grid-template-columns: minmax(0, 1fr);
     gap: 32px;
     max-width: 740px;
   }
-
-  .preview {
-    width: min(100%, 62svh, 540px);
-  }
 }
 
 @media (max-width: 650px) {
-  .wheel {
-    --wheel-inset: 6%;
+  .wheel,
+  .preview {
     width: 100%;
+  }
+
+  .wheel {
+    --wheel-inset: 8%;
   }
 
   .controls {
@@ -421,7 +424,7 @@
 
   .sliders {
     gap: 12px;
-    margin-bottom: 8px;
+    margin-bottom: 4px;
   }
 
   .rangeControl {
@@ -451,7 +454,7 @@
   }
 
   .fieldset {
-    margin-bottom: 6px;
+    margin-bottom: 3px;
   }
 
   .fieldset legend:not(.rgbLegend) {
@@ -474,7 +477,7 @@
   }
 
   .fieldset .rgbLegend {
-    margin-bottom: 3px;
+    margin-bottom: 0;
   }
 
   .rgbMode input {
@@ -487,7 +490,7 @@
   }
 
   .numberControl > span:first-child {
-    margin-bottom: 2px;
+    margin-bottom: 1px;
     font-size: 9px;
     line-height: 11px;
   }
