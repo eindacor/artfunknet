@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { MongoServerError, type Db, type Filter, type Sort } from "mongodb";
 import { getItemDropChanceUpdate } from "./item-drop-chance.ts";
+import { acknowledgeItemDiscoveries } from "./archive-discoveries.ts";
 
 import {
   getUnfulfilledHistorianTargetIds,
@@ -567,10 +568,11 @@ export async function makePrivateAuctionsPublic(
       viewer: "public",
       "commission.player_id": playerId,
     })
-    .project<Pick<Auction, "_id">>({ _id: 1 })
+    .project<Pick<Auction, "_id" | "item_id">>({ _id: 1, item_id: 1 })
     .toArray();
   const convertedIds = converted.map((auction) => auction._id);
   if (convertedIds.length > 0) {
+    await acknowledgeItemDiscoveries(database, playerId, converted.map((auction) => auction.item_id));
     await database.collection<AuctionDismissalPlayer>("players").updateOne(
       { _id: playerId },
       {

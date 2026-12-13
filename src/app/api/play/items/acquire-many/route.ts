@@ -28,6 +28,7 @@ import { TutorialElement } from "@/shared/tutorial";
 import { getItemDisposalFilter, getItemDisposalPermission } from "@/server/item-permissions";
 import { getArchiveAcquisitionUpdate } from "@/server/archive-gameplay";
 import { registerCollectedItems } from "@/server/archive-registration";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 type AcquireManyRequest = {
   itemIds?: unknown;
@@ -382,6 +383,7 @@ export async function POST(request: Request) {
   await registerCollectedItems(database, selectedItems.map((item) => ({
     ...item, status: "claimed", date_received: nowIso, ...getArchiveAcquisitionUpdate(item),
   })));
+  await acknowledgeItemDiscoveries(database, player._id, selectedItems.map((item) => item._id));
   for (const item of selectedItems) {
     await checkItemForHallOfFameStatus(
       database,

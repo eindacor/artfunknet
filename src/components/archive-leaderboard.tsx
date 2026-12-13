@@ -47,28 +47,29 @@ export default function ArchiveLeaderboard({ playerId, refreshKey }: { playerId:
   const { snapshot, loading, error, setPage, retry } = useArchiveLeaderboard(playerId, refreshKey);
   return (
     <aside aria-label="Archive rankings" aria-busy={loading || undefined} className="archive-leaderboard">
-      <h3>Archive rankings</h3>
-      <p>Ranked by discovered variants.</p>
-      {loading ? <p role="status">Loading rankings...</p> : null}
-      {error ? <p role="alert">{error} <button type="button" onClick={retry}>Retry</button></p> : null}
-      {snapshot ? (
-        <>
-          {snapshot.records.length ? (
-            <table>
-              <thead><tr><th scope="col">Rank</th><th scope="col">Player</th><th scope="col">Variants</th></tr></thead>
-              <tbody>{snapshot.records.map(record => (
-                <tr key={record.playerId} className={record.playerId === playerId ? "archive-ranking-self" : undefined}>
-                  <td>{record.rank.toLocaleString()}</td>
-                  <td>{record.screenName}{record.playerId === playerId ? " (you)" : ""}</td>
-                  <td>{record.variantCount.toLocaleString()}</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          ) : <p>No players ranked yet.</p>}
-          <DashboardPagination resource="rankings" page={snapshot.page} pageSize={snapshot.pageSize}
-            total={snapshot.total} loading={loading} onPageChange={setPage} />
-        </>
-      ) : null}
+      <header><h3>Archive rankings</h3></header>
+      <div className="archive-leaderboard-content">
+        {loading ? <p role="status">Loading rankings...</p> : null}
+        {error ? <p role="alert">{error} <button type="button" onClick={retry}>Retry</button></p> : null}
+        {snapshot ? (
+          <>
+            {snapshot.records.length ? (
+              <table>
+                <thead><tr><th scope="col">Rank</th><th scope="col">Player</th><th scope="col">Variants</th></tr></thead>
+                <tbody>{snapshot.records.map(record => (
+                  <tr key={record.playerId} className={record.playerId === playerId ? "archive-ranking-self" : undefined}>
+                    <td>{record.rank.toLocaleString()}</td>
+                    <td>{record.screenName}{record.playerId === playerId ? " (you)" : ""}</td>
+                    <td>{record.variantCount.toLocaleString()}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            ) : <p>No players ranked yet.</p>}
+            <DashboardPagination resource="rankings" page={snapshot.page} pageSize={snapshot.pageSize}
+              total={snapshot.total} loading={loading} onPageChange={setPage} />
+          </>
+        ) : null}
+      </div>
     </aside>
   );
 }

@@ -49,14 +49,17 @@ export default function ItemThumbnail({
       image={item.artwork?.image}
       className={className}
       size={size}
+      waitForIcons
     >
       {item.foil ? (
         <span aria-hidden="true" className="thumbnail-foil-shine" />
       ) : null}
       <ItemExpirationTint item={item} />
-      {archiveDiscovery ? <ArchiveDiscoveryIcon animated /> : null}
+      {archiveDiscovery ? <>
+        <ArchiveDiscoveryIcon animated />
+        <ArchiveDiscoveryIcon />
+      </> : null}
       <ItemStatusIcons
-        archiveDiscovery={archiveDiscovery}
         item={item}
         researchTarget={researchTarget}
         showDisplayStatus={showDisplayStatus}
@@ -77,13 +80,11 @@ export function ArchiveDiscoveryIcon({ animated = false }: { animated?: boolean 
 }
 
 export function ItemStatusIcons({
-  archiveDiscovery = false,
   className = "",
   item,
   researchTarget = false,
   showDisplayStatus = false,
 }: {
-  archiveDiscovery?: boolean;
   className?: string;
   item: ItemStatusIconItem;
   researchTarget?: boolean | "submitted";
@@ -105,8 +106,7 @@ export function ItemStatusIcons({
     !isDealerOffer &&
     !isCollectorSale &&
     !item.permanent &&
-    !isDisplayed &&
-    !archiveDiscovery
+    !isDisplayed
   ) {
     return null;
   }
@@ -169,7 +169,6 @@ export function ItemStatusIcons({
           role="img"
         />
       ) : null}
-      {archiveDiscovery ? <ArchiveDiscoveryIcon /> : null}
     </span>
   );
 }

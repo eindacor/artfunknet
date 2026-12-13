@@ -11,7 +11,6 @@ import type {
 
 type DiscoveryState = {
   playerId: string;
-  initialKey: string;
   snapshot: ArchiveDiscoverySnapshot;
 };
 
@@ -27,27 +26,28 @@ export function useArchiveDiscoveries(
 ) {
   const initialKey = JSON.stringify(initial);
   const [state, setState] = useState<DiscoveryState>({
-    playerId, initialKey, snapshot: initial,
+    playerId, snapshot: initial,
   });
   const latest = useRef(state);
-  if (state.playerId !== playerId || state.initialKey !== initialKey) {
-    setState({ playerId, initialKey, snapshot: initial });
+  // Same-player server props may predate a discovery poll; revalidate without restoring them.
+  if (state.playerId !== playerId) {
+    setState({ playerId, snapshot: initial });
   }
 
   useEffect(() => {
     let disposed = false;
     let running = false;
     let queued = false;
-    let current = latest.current.playerId === playerId &&
-      latest.current.initialKey === initialKey
+    let current = latest.current.playerId === playerId
       ? latest.current.snapshot
       : JSON.parse(initialKey) as ArchiveDiscoverySnapshot;
+    latest.current = { playerId, snapshot: current };
     const controller = new AbortController();
 
     function publish(snapshot: ArchiveDiscoverySnapshot) {
       if (disposed) return;
       current = snapshot;
-      const next = { playerId, initialKey, snapshot };
+      const next = { playerId, snapshot };
       latest.current = next;
       setState(next);
     }
@@ -126,7 +126,7 @@ export function useArchiveDiscoveries(
   }, [playerId, initialKey, active]);
 
   return {
-    snapshot: state.playerId === playerId && state.initialKey === initialKey
+    snapshot: state.playerId === playerId
       ? state.snapshot : initial,
   };
 }
@@ -139,12 +139,12 @@ export default function ArchiveDiscoveries({
   onOpenEntry: (artworkId: string) => boolean;
 }) {
   return (
-    <aside className="archive-discoveries" aria-label="Recent archive discoveries" tabIndex={0}>
-      <h3>Recent discoveries</h3>
+    <aside className="archive-discoveries" aria-label="Recent archive discoveries">
+      <header><h3>Recent discoveries</h3></header>
       {discoveries.length === 0 ? (
         <p>No variants discovered yet.</p>
       ) : (
-        <ul>
+        <ul aria-label="Recent discoveries" tabIndex={0}>
           {discoveries.map((discovery) => {
             const modifiers = discovery.modifiers.filter((modifier) =>
               modifier !== "standard" || discovery.modifiers.length === 1);

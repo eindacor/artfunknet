@@ -40,6 +40,7 @@ export type ArchiveDiscovery = {
 };
 
 const DISCOVERY_ORDER = { sequence: -1, _id: -1 } as const;
+const RECENT_DISCOVERY_DISPLAY_LIMIT = 12;
 
 type DiscoveryCounter = {
   _id: string;
@@ -124,7 +125,7 @@ export async function saveArchiveDiscovery(database: Db, discovery: ArchiveDisco
     try {
       await collection.insertOne({
         ...discovery,
-        acknowledged: discovery.sequence <= (counter?.acknowledged_through ?? 0),
+        acknowledged: discovery.acknowledged || discovery.sequence <= (counter?.acknowledged_through ?? 0),
       });
     } catch (error) {
       if (!error || typeof error !== "object" || !("code" in error) || error.code !== 11000) throw error;
@@ -132,9 +133,14 @@ export async function saveArchiveDiscovery(database: Db, discovery: ArchiveDisco
   }
   // Recheck after inserting: retention or acknowledgement can race a delayed delivery.
   const latest = await counters.findOne({ _id: counterId });
+  const acknowledgedPending = await database.collection<PlayerArtworkArchive>("player_artwork_archives").findOne({
+    _id: `${discovery.owner}:${discovery.artwork_id}`,
+    "pending_discovery._id": discovery._id,
+    "pending_discovery.acknowledged": true,
+  }, { projection: { _id: 1 } });
   if (discovery.sequence <= (latest?.pruned_through ?? 0)) {
     await collection.deleteOne({ _id: discovery._id });
-  } else if (discovery.sequence <= (latest?.acknowledged_through ?? 0)) {
+  } else if (discovery.acknowledged || acknowledgedPending || discovery.sequence <= (latest?.acknowledged_through ?? 0)) {
     await collection.updateOne({ _id: discovery._id }, { $set: { acknowledged: true } });
   }
   const settings = await getGameplaySettings(database);
@@ -223,15 +229,15 @@ export async function getArchiveDiscoveries(
   const prunedThrough = counter?.pruned_through ?? 0;
   const acknowledgedThrough = counter?.acknowledged_through ?? 0;
   const records = await collection.find(filter).sort(DISCOVERY_ORDER).limit(limit + 1).toArray();
-  const recent = records.filter(record => record.sequence > prunedThrough).slice(0, limit)
+  const retained = records.filter(record => record.sequence > prunedThrough).slice(0, limit)
     .map(record => ({ ...record, acknowledged: record.acknowledged || record.sequence <= acknowledgedThrough }));
   if (records.length > limit) await deleteOlderDiscoveries(database, playerId, records[limit]);
   else if (records.some(record => record.sequence <= prunedThrough)) {
     await collection.deleteMany({ owner: playerId, sequence: { $lte: prunedThrough } });
   }
-  const unacknowledged = recent.filter((discovery) => !discovery.acknowledged);
+  const unacknowledged = retained.filter((discovery) => !discovery.acknowledged);
   return {
-    recent: recent.map((discovery) => ({
+    recent: retained.slice(0, RECENT_DISCOVERY_DISPLAY_LIMIT).map((discovery) => ({
       id: discovery._id,
       sourceItemId: discovery.source_item_id,
       artworkId: discovery.artwork_id,
@@ -244,8 +250,27 @@ export async function getArchiveDiscoveries(
     })),
     unacknowledgedItemIds: [...new Set(unacknowledged.map((discovery) => discovery.source_item_id))],
     unread: unacknowledged.length > 0,
-    latestId: recent[0]?._id ?? null,
+    latestId: retained[0]?._id ?? null,
   };
+}
+
+export async function acknowledgeItemDiscoveries(
+  database: Db,
+  playerId: string,
+  itemIds: readonly string[],
+): Promise<void> {
+  if (itemIds.length === 0) return;
+  // Mark pending deliveries first so disposal cannot resurrect an unread notification.
+  await database.collection<PlayerArtworkArchive>("player_artwork_archives").updateMany({
+    owner: playerId,
+    pending_discovery: { $exists: true },
+    "pending_discovery.source_item_id": { $in: [...itemIds] },
+  }, { $set: { "pending_discovery.acknowledged": true } });
+  await database.collection<ArchiveDiscovery>("archive_discoveries").updateMany({
+    owner: playerId,
+    source_item_id: { $in: [...itemIds] },
+    acknowledged: false,
+  }, { $set: { acknowledged: true } });
 }
 
 export async function acknowledgeArchiveDiscoveries(

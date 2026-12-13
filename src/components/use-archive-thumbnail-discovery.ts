@@ -3,15 +3,17 @@
 import { useEffect, type RefObject } from "react";
 
 import type { GameItem } from "@/server/gameplay";
+import { getArchiveDiscoveryOwner } from "../server/archive-gameplay.ts";
 
 export function getArchiveThumbnailDiscoveryId(
-  item: Pick<GameItem, "_id" | "archive_discovery_owner" | "archive_seen_at">,
+  item: Pick<GameItem, "_id" | "owner" | "transaction_history" | "archive_discovery_owner" | "archive_seen_at">,
   playerId: string,
   unrevealed: boolean,
   transitioning = false,
 ): string | undefined {
-  return !unrevealed && !transitioning && !item.archive_seen_at &&
-    item.archive_discovery_owner === playerId ? item._id : undefined;
+  const discoveryOwner = getArchiveDiscoveryOwner(item);
+  const seen = item.archive_discovery_owner === discoveryOwner && item.archive_seen_at;
+  return !unrevealed && !transitioning && !seen && discoveryOwner === playerId ? item._id : undefined;
 }
 
 export function observeArchiveThumbnails(root: HTMLElement): () => void {

@@ -5,6 +5,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 
 import {
   acknowledgeArchiveDiscoveries,
+  acknowledgeItemDiscoveries,
   createArchiveDiscovery,
   ensureArchiveDiscoveryStorage,
   getArchiveDiscoveries,
@@ -114,6 +115,47 @@ test("discovery retains authentication requirements and credits only the drop re
   assert.equal((await getArchiveDiscoveries(db, "player")).recent.length, 1);
 });
 
+test("already-authenticated auction wins recover on viewing, but old auction history cannot authorize later transfers", async t => {
+  const server = await MongoMemoryServer.create();
+  const client = await new MongoClient(server.getUri()).connect();
+  t.after(async () => { await client.close(); await server.stop(); });
+  const db = client.db("legacy-auction-discovery");
+  await db.collection("players").insertOne({ _id: "winner", active: true });
+  await db.collection("artworks").insertOne({ _id: "art", title: "Work", rarity: "common" });
+  const transaction = {
+    type: "auction" as const, from_owner: "seller", to_owner: "winner",
+    occurred_at: "2026-12-12T12:00:00.000Z", source: "auction house",
+  };
+  const item = {
+    _id: "old-win", artwork_id: "art", owner: "winner", status: "claimed",
+    authenticity: { identified: true, forgery: false },
+    archive_discovery_owner: "seller", archive_seen_at: "2026-09-01T00:00:00.000Z",
+    archive_registration_pending: false, original_style: true, card_renderer: "arcade",
+    transaction_history: [transaction],
+  } as GameItem;
+  await db.collection<GameItem>("items").insertMany([
+    item,
+    { ...item, _id: "transferred", transaction_history: [transaction, { ...transaction, type: "transfer" }] },
+    { ...item, _id: "detected-forgery", authenticity: { ...item.authenticity, forgery: true } },
+  ]);
+  assert.deepEqual(await registerSeenArchiveItems(db, "winner", ["transferred"]), []);
+  assert.deepEqual(await registerSeenArchiveItems(db, "seller", [item._id]), []);
+  assert.deepEqual(await registerSeenArchiveItems(db, "winner", ["detected-forgery"]), ["detected-forgery"]);
+  assert.equal(await db.collection("player_artwork_archives").countDocuments(), 0);
+  assert.deepEqual(await registerSeenArchiveItems(db, "winner", [item._id]), [item._id]);
+  const archive = await db.collection<PlayerArtworkArchive>("player_artwork_archives").findOne({ owner: "winner" });
+  assert.deepEqual(archive?.modifiers, ["standard"]);
+  assert.deepEqual(archive?.art_styles, ["arcade"]);
+  const discoveries = await getArchiveDiscoveries(db, "winner");
+  assert.equal(discoveries.recent.length, 1);
+  assert.equal(discoveries.recent[0].sourceItemId, item._id);
+  const registered = await db.collection<GameItem>("items").findOne({ _id: item._id });
+  assert.equal(registered?.archive_registration_pending, false);
+  assert.equal(registered?.archive_discovery_owner, "winner");
+  assert.deepEqual(await registerSeenArchiveItems(db, "winner", [item._id]), [item._id]);
+  assert.deepEqual(await getArchiveDiscoveries(db, "winner"), discoveries);
+});
+
 test("concurrent duplicates attribute one discovery, and acknowledgement affects notifications, not progress", async t => {
   const server = await MongoMemoryServer.create();
   const client = await new MongoClient(server.getUri()).connect();
@@ -164,33 +206,128 @@ test("concurrent duplicates attribute one discovery, and acknowledgement affects
   assert.ok(indexes.every((index) => index.expireAfterSeconds === undefined));
 });
 
-test("only the latest twenty discoveries and their thumbnail indicators are retained per player", async t => {
+test("the latest hundred discoveries retain indicators independently of the twelve-entry recent list", async t => {
   const server = await MongoMemoryServer.create();
   const client = await new MongoClient(server.getUri()).connect();
   t.after(async () => { await client.close(); await server.stop(); });
   const db = client.db("many-discoveries");
   await setupTestDb(db, "player", STARTING_INVENTORY_TEST_OPTIONS);
   const [base] = await generateDailyDrop(db, "player", 0, { itemCount: 1, generationMap });
-  const ids = Array.from({ length: 25 }, (_, i) => `art-${i}`);
-  for (const artworkId of ids) {
+  const ids = Array.from({ length: 105 }, (_, i) => `art-${i}`);
+  for (const [index, artworkId] of ids.entries()) {
     await db.collection("artworks").updateOne({ _id: artworkId }, {
       $set: { title: artworkId, rarity: "common" },
     }, { upsert: true });
     await registerCollectedItem(db, { ...base, _id: `item-${artworkId}`, artwork_id: artworkId, archive_seen_at: new Date().toISOString() });
+    if (index === 24) {
+      const loading = await getArchiveDiscoveries(db, "player");
+      assert.equal(loading.recent.length, 12);
+      assert.equal(loading.unacknowledgedItemIds.length, 25);
+      assert.ok(loading.unacknowledgedItemIds.includes("item-art-0"),
+        "loading more than twenty thumbnails must not evict the earlier indicators");
+    }
   }
   await registerCollectedItem(db, {
     ...base, _id: "other-player-item", archive_seen_at: new Date().toISOString(), archive_discovery_owner: "other-player",
   });
   const snapshot = await getArchiveDiscoveries(db, "player");
-  assert.deepEqual(snapshot.recent.map((entry) => entry.artworkId), ids.slice(-20).reverse());
-  assert.equal(snapshot.unacknowledgedItemIds.length, 20);
+  assert.deepEqual(snapshot.recent.map((entry) => entry.artworkId), ids.slice(-12).reverse());
+  assert.deepEqual(snapshot.unacknowledgedItemIds, ids.slice(-100).reverse().map(id => `item-${id}`));
   assert.ok(!snapshot.unacknowledgedItemIds.includes("item-art-0"));
   assert.ok(!snapshot.unacknowledgedItemIds.includes("other-player-item"));
-  assert.equal(await db.collection("archive_discoveries").countDocuments({ owner: "player" }), 20);
+  assert.equal(await db.collection("archive_discoveries").countDocuments({ owner: "player" }), 100);
   assert.equal(await db.collection("archive_discoveries").countDocuments({ owner: "other-player" }), 1);
-  assert.equal(await db.collection("player_artwork_archives").countDocuments({ owner: "player" }), 25,
+  assert.equal(await db.collection("player_artwork_archives").countDocuments({ owner: "player" }), 105,
     "eviction removes notifications, never permanent variant progress");
   assert.equal(await db.collection("archive_discoveries").countDocuments({ expires_at: { $exists: true } }), 0);
+  await acknowledgeItemDiscoveries(db, "player", ["item-art-5"]);
+  const handled = await getArchiveDiscoveries(db, "player");
+  assert.deepEqual(handled.recent, snapshot.recent, "handling a discovery outside the display window does not alter the list");
+  assert.equal(handled.unacknowledgedItemIds.length, 99);
+  assert.ok(!handled.unacknowledgedItemIds.includes("item-art-5"));
+  await acknowledgeItemDiscoveries(db, "player", snapshot.recent.map(entry => entry.sourceItemId));
+  const hiddenUnread = await getArchiveDiscoveries(db, "player");
+  assert.ok(hiddenUnread.recent.every(entry => entry.acknowledged));
+  assert.equal(hiddenUnread.unacknowledgedItemIds.length, 87);
+  assert.equal(hiddenUnread.unread, true, "discoveries outside the list still drive the Archive CTA");
+  const acknowledged = await acknowledgeArchiveDiscoveries(db, "player", hiddenUnread.latestId!);
+  assert.equal(acknowledged.recent.length, 12);
+  assert.equal(acknowledged.unread, false, "visiting Archive acknowledges all retained discoveries, not just the twelve displayed");
+  assert.deepEqual(acknowledged.unacknowledgedItemIds, []);
+  assert.equal(await db.collection("archive_discoveries").countDocuments({ owner: "player" }), 100);
+});
+
+test("handling an item acknowledges only its discoveries without advancing the archive-wide watermark", async t => {
+  const server = await MongoMemoryServer.create();
+  const client = await new MongoClient(server.getUri()).connect();
+  t.after(async () => { await client.close(); await server.stop(); });
+  const db = client.db("item-acknowledgement");
+  await db.collection("artworks").insertOne({ _id: "art", title: "Work", rarity: "common" });
+  await createArchiveDiscovery(db, "player", "art", "older", ["standard"], null);
+  await createArchiveDiscovery(db, "player", "art", "handled", ["foil"], null);
+  await createArchiveDiscovery(db, "player", "art", "handled", ["vintage"], "arcade");
+  await createArchiveDiscovery(db, "player", "art", "newer", ["mint"], null);
+  await createArchiveDiscovery(db, "other-player", "art", "handled", ["standard"], null);
+
+  await acknowledgeItemDiscoveries(db, "player", ["handled", "missing"]);
+  await acknowledgeItemDiscoveries(db, "player", ["handled"]);
+  await acknowledgeItemDiscoveries(db, "player", []);
+  const snapshot = await getArchiveDiscoveries(db, "player");
+  assert.equal(snapshot.recent.length, 4);
+  assert.deepEqual(snapshot.unacknowledgedItemIds, ["newer", "older"]);
+  assert.ok(snapshot.recent.filter(entry => entry.sourceItemId === "handled").every(entry => entry.acknowledged));
+  assert.equal((await getArchiveDiscoveries(db, "other-player")).unread, true);
+  assert.equal((await db.collection("metadata").findOne({ _id: "archive-discovery-sequence:player" }))?.acknowledged_through, undefined);
+});
+
+test("item acknowledgement survives delayed pending delivery, including an already in-flight insert", async t => {
+  const server = await MongoMemoryServer.create();
+  const client = await new MongoClient(server.getUri()).connect();
+  t.after(async () => { await client.close(); await server.stop(); });
+  for (const stage of ["failed", "in-flight"] as const) {
+    await t.test(stage, async t => {
+      const db = client.db(`item-acknowledgement-${stage}`);
+      await setupTestDb(db, "player", STARTING_INVENTORY_TEST_OPTIONS);
+      const [generated] = await generateDailyDrop(db, "player", 0, { itemCount: 1, generationMap });
+      const item = { ...generated, archive_seen_at: new Date().toISOString() };
+      let release!: () => void;
+      let waiting!: () => void;
+      const paused = new Promise<void>(resolve => { waiting = resolve; });
+      const resume = new Promise<void>(resolve => { release = resolve; });
+      const originalInsert = Collection.prototype.insertOne;
+      const delivery = t.mock.method(Collection.prototype, "insertOne", async function (...args) {
+        if (this.collectionName === "archive_discoveries") {
+          if (stage === "failed") throw new Error("temporary notification failure");
+          waiting();
+          await resume;
+        }
+        return originalInsert.apply(this, args);
+      });
+      t.mock.method(console, "error", () => {});
+      const registration = registerCollectedItem(db, item);
+      if (stage === "failed") await registration;
+      else await paused;
+      try {
+        await acknowledgeItemDiscoveries(db, "other-player", [item._id]);
+        const before = await db.collection<PlayerArtworkArchive>("player_artwork_archives").findOne({ owner: "player" });
+        assert.equal(before?.pending_discovery?.acknowledged, false);
+        await acknowledgeItemDiscoveries(db, "player", [item._id]);
+        const after = await db.collection<PlayerArtworkArchive>("player_artwork_archives").findOne({ owner: "player" });
+        assert.equal(after?.pending_discovery?.acknowledged, true);
+        await db.collection("items").deleteOne({ _id: item._id });
+      } finally {
+        delivery.mock.restore();
+        release();
+        await registration;
+      }
+      const snapshot = await getArchiveDiscoveries(db, "player");
+      assert.equal(snapshot.recent.length, 1);
+      assert.equal(snapshot.recent[0].acknowledged, true);
+      assert.equal(snapshot.unread, false);
+      assert.deepEqual(snapshot.unacknowledgedItemIds, []);
+      assert.equal((await db.collection<PlayerArtworkArchive>("player_artwork_archives").findOne({ owner: "player" }))?.pending_discovery, undefined);
+    });
+  }
 });
 
 test("concurrent discoveries and a delayed older insert retain the newest sequences without losing recent records", async t => {
@@ -199,6 +336,9 @@ test("concurrent discoveries and a delayed older insert retain the newest sequen
   t.after(async () => { await client.close(); await server.stop(); });
   const db = client.db("concurrent-retention");
   await ensureArchiveDiscoveryStorage(db);
+  await db.collection("metadata").insertOne({
+    _id: "gameplay-settings", gameplay: { configs: { actual: { archive_discovery_limit: 20 } } },
+  });
   await db.collection("artworks").insertOne({ _id: "art", title: "Work", rarity: "common" });
   let release!: () => void;
   let waiting!: () => void;
@@ -226,7 +366,8 @@ test("concurrent discoveries and a delayed older insert retain the newest sequen
   assert.deepEqual(records.map(record => record.sequence), Array.from({ length: 20 }, (_, i) => 31 - i));
   assert.ok(records.every(record => record.source_item_id !== "delayed"));
   const snapshot = await getArchiveDiscoveries(db, "player");
-  assert.deepEqual(snapshot.recent.map(record => record.id), records.map(record => record._id));
+  assert.deepEqual(snapshot.recent.map(record => record.id), records.slice(0, 12).map(record => record._id));
+  assert.deepEqual(snapshot.unacknowledgedItemIds, records.map(record => record.source_item_id));
 });
 
 test("active configuration changes bound stored discoveries, acknowledgement and indicators without resurrecting evicted records", async t => {
@@ -282,6 +423,7 @@ test("retention migration removes legacy TTL and expiry fields, trims each playe
   await db.collection("archive_discoveries").createIndex({ owner: 1, acknowledged: 1, expires_at: 1 });
   await db.collection("archive_discoveries").createIndex({ owner: 1, sequence: -1 });
   await db.collection("metadata").insertMany([
+    { _id: "gameplay-settings", gameplay: { configs: { actual: { archive_discovery_limit: 20 } } } },
     ...["legacy-archive-value-payout-v1", "automatic-authenticated-archives-v1",
       "seen-thumbnail-archive-provenance-v1", "compact-variant-archives-v1"]
       .map(_id => ({ _id, completed_at: timestamp })),
@@ -303,7 +445,7 @@ test("retention migration removes legacy TTL and expiry fields, trims each playe
   await migrateArchiveStorage(db);
   for (const owner of ["first", "second"]) {
     assert.equal(await db.collection("archive_discoveries").countDocuments({ owner }), 20);
-    assert.equal((await getArchiveDiscoveries(db, owner)).recent.length, 20, "old discovery timestamps remain valid");
+    assert.equal((await getArchiveDiscoveries(db, owner)).recent.length, 12, "old discovery timestamps remain valid while the list stays compact");
     assert.equal((await db.collection("metadata").findOne({ _id: `archive-discovery-sequence:${owner}` }))!.sequence, 25);
   }
   assert.equal(await db.collection("archive_discoveries").countDocuments({ expires_at: { $exists: true } }), 0);
@@ -412,6 +554,9 @@ test("retrying an evicted discovery after a retention increase cannot resurrect 
   t.after(async () => { await client.close(); await server.stop(); });
   const db = client.db("evicted-recovery");
   await setupTestDb(db, "player", STARTING_INVENTORY_TEST_OPTIONS);
+  await db.collection("metadata").updateOne({ _id: "gameplay-settings" }, {
+    $set: { "gameplay.configs.actual.archive_discovery_limit": 20 },
+  }, { upsert: true });
   const [base] = await generateDailyDrop(db, "player", 0, { itemCount: 1, generationMap });
   const original = Collection.prototype.updateOne;
   const failure = t.mock.method(Collection.prototype, "updateOne", function (...args) {
@@ -428,7 +573,8 @@ test("retrying an evicted discovery after a retention increase cannot resurrect 
   }, { upsert: true });
   failure.mock.restore();
   const snapshot = await getArchiveDiscoveries(db, "player");
-  assert.equal(snapshot.recent.length, 20);
+  assert.equal(snapshot.recent.length, 12);
+  assert.equal(snapshot.unacknowledgedItemIds.length, 20);
   assert.ok(snapshot.recent.every(record => record.id !== archive.pending_discovery!._id));
 });
 

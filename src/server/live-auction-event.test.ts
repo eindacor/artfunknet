@@ -5,6 +5,9 @@ import { MongoClient } from "mongodb";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
 import { getPlayerAuctionEscrow } from "./auction-gameplay.ts";
+import { registerSeenArchiveItems } from "./archive-seen.ts";
+import { registerCollectedItem } from "./archive-registration.ts";
+import type { GameItem } from "./gameplay.ts";
 import {
   acceptLiveAuctionBid,
   createInitialLiveAuctionState,
@@ -49,6 +52,16 @@ test("accepted live-auction winnings await authentication before archive registr
   assert.equal(item?.archive_acquisition.art_style, "arcade");
   assert.equal(item?.archive_registration_pending, true);
   assert.equal(await database.collection("player_artwork_archives").countDocuments(), 0);
+  assert.deepEqual(await registerSeenArchiveItems(database, "winner", ["item"]), ["item"]);
+  assert.equal(await database.collection("player_artwork_archives").countDocuments(), 0);
+  const authenticated = await database.collection<GameItem>("items").findOneAndUpdate(
+    { _id: "item" }, { $set: { "authenticity.identified": true } }, { returnDocument: "after" },
+  );
+  assert.ok(authenticated);
+  assert.equal(await registerCollectedItem(database, authenticated), true);
+  const archive = await database.collection("player_artwork_archives").findOne({ owner: "winner" });
+  assert.deepEqual(archive?.modifiers, ["standard"]);
+  assert.deepEqual(archive?.art_styles, ["arcade"]);
 });
 
 test("Twitch stream URLs normalize to a canonical channel URL", () => {

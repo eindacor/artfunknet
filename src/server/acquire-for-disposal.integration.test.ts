@@ -10,6 +10,7 @@ import ts from "typescript";
 import type { GameItem } from "./gameplay.ts";
 import * as archiveGameplay from "./archive-gameplay.ts";
 import * as archiveRegistration from "./archive-registration.ts";
+import * as archiveDiscoveries from "./archive-discoveries.ts";
 import * as permissions from "./item-permissions.ts";
 import * as inventoryCapacity from "./inventory-capacity.ts";
 import * as bulkSale from "./bulk-sale.ts";
@@ -101,6 +102,7 @@ async function routes(db: Db, overrides: Record<string, unknown> = {}) {
     "./inventory-capacity.ts": inventoryCapacity,
     "./archive-gameplay.ts": archiveGameplay,
     "./archive-registration.ts": archiveRegistration,
+    "./archive-discoveries.ts": archiveDiscoveries,
     "./tutorial.ts": tutorial, "../shared/tutorial.ts": tutorialElements,
   });
   const dependencies: Record<string, unknown> = {
@@ -152,6 +154,7 @@ async function routes(db: Db, overrides: Record<string, unknown> = {}) {
     "@/server/bulk-claim": await import("./bulk-claim.ts"),
     "@/server/archive-gameplay": archiveGameplay,
     "@/server/archive-registration": archiveRegistration,
+    "@/server/archive-discoveries": archiveDiscoveries,
     "@/server/archive-storage": {
       ensureArchiveStorage: noop,
       addItemToArchiveRecord: async (_db: Db, item: GameItem) => {
@@ -220,6 +223,8 @@ test("offer actions preserve seen discoveries but never discover unseen works th
       };
       Object.assign(item, archiveGameplay.getArchiveAcquisitionUpdate(item));
       await seed(db, item);
+      await db.collection("artworks").insertOne({ _id: "art", title: "Test", rarity: "common" });
+      await archiveDiscoveries.createArchiveDiscovery(db, "player", "art", "unrelated", ["vintage"], null);
       const api = await routes(db);
       const response = await invoke(api[action]);
       assert.equal(response.status, 200, JSON.stringify(await response.json()));
@@ -227,6 +232,12 @@ test("offer actions preserve seen discoveries but never discover unseen works th
       assert.ok(archive?.modifiers.includes("standard"));
       assert.deepEqual(archive?.art_styles, ["arcade"]);
       assert.equal("entries" in archive!, false);
+      const discoveries = await archiveDiscoveries.getArchiveDiscoveries(db, "player");
+      assert.equal(discoveries.recent.length, 2);
+      assert.equal(discoveries.recent[0].sourceItemId, item._id);
+      assert.equal(discoveries.recent[0].acknowledged, true);
+      assert.equal(discoveries.unread, true);
+      assert.deepEqual(discoveries.unacknowledgedItemIds, ["unrelated"]);
       const collected = status === "unclaimed" && ["sell", "donate"].includes(action) ? 0 : 1;
       assert.equal((await db.collection("players").findOne({ _id: "player" }))?.profile.playthrough_stats.items_collected, collected);
       const saved = await db.collection<GameItem>("items").findOne({ _id: item._id });
@@ -423,6 +434,69 @@ test("offer actions preserve seen discoveries but never discover unseen works th
   });
 });
 
+test("offer acknowledgements follow successful single, bulk and partial actions without clearing skipped discoveries", async t => {
+  const server = await MongoMemoryServer.create();
+  const client = await new MongoClient(server.getUri()).connect();
+  t.after(async () => { await client.close(); await server.stop(); });
+  for (const action of ["decline", "dismiss", "claimAll", "acquireMany", "sellAll", "donateAll"] as const) {
+    await t.test(action, async () => {
+      const db = client.db(`acknowledge-${action}`);
+      const status = action === "claimAll" ? "unclaimed" : action === "dismiss" ? "auctioned" : "for_sale";
+      const item = { ...offer(status), revealed: true, tags: [] };
+      await seed(db, item, 50);
+      await db.collection<GameItem>("items").insertOne({
+        ...item, _id: "skipped", artwork_id: "skipped-art",
+        values: { ...item.values, actual: 100, dealer: 300 },
+      });
+      await db.collection("artworks").insertMany([
+        { _id: "art", title: "Work", rarity: "common" },
+        { _id: "skipped-art", title: "Skipped work", rarity: "common" },
+      ]);
+      await archiveDiscoveries.createArchiveDiscovery(db, "player", "art", item._id, ["foil"], null);
+      await archiveDiscoveries.createArchiveDiscovery(db, "player", "skipped-art", "skipped", ["foil"], null);
+      if (action === "dismiss") {
+        await db.collection("items").updateOne({ _id: item._id }, { $set: { owner: "system:auction-house" } });
+        await db.collection("auctions").insertOne({
+          _id: "auction", item_id: item._id, viewer: "player",
+          expiration: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      const api = await routes(db);
+      const response = action === "decline" ? await invoke(api.decline)
+        : action === "dismiss" ? await api.dismiss(new Request("http://localhost", { method: "POST" }), {
+          params: Promise.resolve({ id: "auction" }),
+        })
+          : await api[action](new Request("http://localhost", { method: "POST", body: JSON.stringify(
+            action === "acquireMany" ? { mode: "selected", itemIds: [item._id] }
+              : { status, keepUnfoundQuestTargets: false },
+          ) }));
+      const body = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(body));
+      const snapshot = await archiveDiscoveries.getArchiveDiscoveries(db, "player");
+      assert.deepEqual(snapshot.unacknowledgedItemIds, ["skipped"]);
+      assert.equal(snapshot.recent.find(entry => entry.sourceItemId === item._id)?.acknowledged, true);
+      if (action === "sellAll" || action === "donateAll") {
+        assert.equal(body.processed, 1, "an unaffordable remaining offer must not be acknowledged");
+      }
+    });
+  }
+  for (const action of ["claim", "purchase", "historian"] as const) {
+    await t.test(`rejected ${action}`, async () => {
+      const db = client.db(`acknowledge-rejected-${action}`);
+      const item = offer(action === "purchase" ? "for_sale" : "unclaimed");
+      await seed(db, item, 0);
+      await db.collection("players").updateOne({ _id: "player" }, { $set: { "profile.inventory_cap": 1 } });
+      await db.collection("artworks").insertOne({ _id: "art", title: "Work", rarity: "common" });
+      await archiveDiscoveries.createArchiveDiscovery(db, "player", "art", item._id, ["foil"], null);
+      const api = await routes(db);
+      const response = await invoke(api[action], "invalid-quest");
+      assert.equal(response.status, 409);
+      assert.equal((await db.collection<GameItem>("items").findOne({ _id: item._id }))?.status, item.status);
+      assert.deepEqual((await archiveDiscoveries.getArchiveDiscoveries(db, "player")).unacknowledgedItemIds, [item._id]);
+    });
+  }
+});
+
 test("sale and donation endpoints recover the original forger's rewards after notification failures", async t => {
   const server = await MongoMemoryServer.create();
   const client = await new MongoClient(server.getUri()).connect();
@@ -473,13 +547,14 @@ test("bulk disposal keeps rewards and recoverable artwork consistent through cre
   const client = await new MongoClient(server.getUri()).connect();
   t.after(async () => { await client.close(); await server.stop(); });
   for (const action of ["sellAll", "donateAll"] as const) {
-    for (const failure of ["before-credit", "after-credit", "cleanup", "reservation"] as const) {
+    for (const failure of ["before-credit", "after-credit", "cleanup", "reservation", "acknowledgement"] as const) {
       await t.test(`${action}: ${failure}`, async t => {
         const db = client.db(`disposal-${action}-${failure}`);
         const item = { ...offer("unclaimed"), revealed: true, card_renderer: "arcade",
           authenticity: { ...offer().authenticity, identified: true } };
         await seed(db, item);
         await db.collection("artworks").insertOne({ _id: "art", title: "Test", rarity: "common" });
+        await archiveDiscoveries.createArchiveDiscovery(db, "player", "art", item._id, ["standard"], null);
         const api = await routes(db, { "@/server/card-renderer-settings": {
           getCardRendererCatalog: async () => [{ id: "arcade", name: "Pixel Art" }],
         } });
@@ -502,6 +577,14 @@ test("bulk disposal keeps rewards and recoverable artwork consistent through cre
           return originalUpdate.apply(this, args);
         });
         const originalDelete = Collection.prototype.deleteMany;
+        const originalUpdateMany = Collection.prototype.updateMany;
+        const acknowledgementFailure = t.mock.method(Collection.prototype, "updateMany", async function (...args) {
+          if (failure === "acknowledgement" && this.dbName === db.databaseName && this.collectionName === "archive_discoveries") {
+            injected = true;
+            throw new Error("acknowledgement unavailable");
+          }
+          return originalUpdateMany.apply(this, args);
+        });
         const cleanupFailure = t.mock.method(Collection.prototype, "deleteMany", async function (...args) {
           if (failure === "cleanup" && this.dbName === db.databaseName && this.collectionName === "items" &&
               args[0].status?.startsWith("bulk_")) {
@@ -515,13 +598,13 @@ test("bulk disposal keeps rewards and recoverable artwork consistent through cre
         const response = await api[action](request());
         assert.equal(response.status, 409);
         assert.ok(injected);
-        const credited = failure === "after-credit" || failure === "cleanup";
+        const credited = failure === "after-credit" || failure === "cleanup" || failure === "acknowledgement";
         const player = (await db.collection("players").findOne({ _id: "player" }))!;
         assert.equal(player.profile.bank_balance, action === "sellAll" && credited ? 550 : 500);
         assert.equal(player.profile.karma, action === "donateAll" && credited ? 7 : 0);
         assert.equal(player.profile.card_style_consumables?.arcade, action === "donateAll" && credited ? 1 : undefined);
         const pending = await db.collection<GameItem>("items").findOne({ _id: item._id });
-        if (failure === "cleanup") {
+        if (failure === "cleanup" || failure === "acknowledgement") {
           assert.ok(pending?.status.startsWith("bulk_"));
           assert.equal(player.profile.bulk_operation_receipt.state, "credited");
         } else if (credited) {
@@ -531,8 +614,11 @@ test("bulk disposal keeps rewards and recoverable artwork consistent through cre
           assert.deepEqual(pending, item, "unpaid work retains all original fields, including its offer status");
           assert.equal(player.profile.bulk_operation_receipt, undefined);
         }
+        assert.equal((await archiveDiscoveries.getArchiveDiscoveries(db, "player")).recent[0].acknowledged,
+          credited && failure !== "acknowledgement");
         creditFailure.mock.restore();
         cleanupFailure.mock.restore();
+        acknowledgementFailure.mock.restore();
         await bulkSale.recoverPendingBulkOperations(db, "player", { now: new Date(Date.now() + 180_000) });
         if (!credited) assert.equal((await api[action](request())).status, 200);
         await bulkSale.recoverPendingBulkOperations(db, "player");
@@ -542,6 +628,7 @@ test("bulk disposal keeps rewards and recoverable artwork consistent through cre
         assert.equal(settled.profile.card_style_consumables?.arcade, action === "donateAll" ? 1 : undefined);
         assert.equal(settled.profile.bulk_operation_receipt, undefined);
         assert.equal(await db.collection("items").countDocuments({ _id: item._id }), 0);
+        assert.equal((await archiveDiscoveries.getArchiveDiscoveries(db, "player")).unread, false);
       });
     }
     await t.test(`${action}: concurrent attempts cannot reward the same artwork twice`, async () => {
@@ -813,6 +900,8 @@ test("item actions preserve acquisition limits, Original protections and promote
         { _id: "art", rarity: "common", active: true },
         { _id: "ordinary-art", rarity: "common", active: true },
       ]);
+      await archiveDiscoveries.createArchiveDiscovery(db, "player", "art", "offer", ["standard"], null);
+      await archiveDiscoveries.createArchiveDiscovery(db, "player", "ordinary-art", "ordinary", ["standard"], null);
       if (action === "dismissAll") {
         await db.collection("items").updateMany({ status: "auctioned" }, { $set: { owner: "system:auction-house" } });
         await db.collection("auctions").insertMany(["offer", "ordinary"].map(itemId => ({
@@ -827,6 +916,9 @@ test("item actions preserve acquisition limits, Original protections and promote
       assert.equal(response.status, 200, JSON.stringify(body));
       assert.ok(await db.collection("items").findOne({ _id: "offer" }));
       assert.ok(await db.collection("items").findOne({ _id: "keeper" }));
+      const discoveries = await archiveDiscoveries.getArchiveDiscoveries(db, "player");
+      assert.deepEqual(discoveries.unacknowledgedItemIds, ["offer"]);
+      assert.equal(discoveries.recent.find(entry => entry.sourceItemId === "ordinary")?.acknowledged, true);
       if (action === "dismissAll") {
         assert.deepEqual(body.dismissedPrivateAuctionIds, ["auction-ordinary"]);
       } else {

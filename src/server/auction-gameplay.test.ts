@@ -15,6 +15,8 @@ import {
 import { getAuctionSettlementDisposition } from "./auction-settlement.ts";
 import type { GameItem } from "./gameplay.ts";
 import type { HydratedGameItem } from "./item-artwork.ts";
+import { acknowledgeItemDiscoveries, createArchiveDiscovery, getArchiveDiscoveries } from "./archive-discoveries.ts";
+import { registerSeenArchiveItems } from "./archive-seen.ts";
 
 test("public auctions replenish only the missing system lots", () => {
   assert.equal(PUBLIC_AUCTION_TARGET, 20);
@@ -149,6 +151,7 @@ test("auction bid API enforces restrictions and first-bid contributions", async 
     "@/server/mongodb": { getDatabase: async () => database },
     "@/server/player-api": { requirePlayerApi: async () => ({ ok: true, session: { playerId } }) },
     "@/server/player-notifications": { createPlayerNotification: async () => undefined },
+    "@/server/archive-discoveries": { acknowledgeItemDiscoveries },
     "@/server/economy-metrics": { recordEconomyMetricsSafely: async () => { recordedMetrics++; } },
   };
   const code = ts.transpileModule(await readFile(
@@ -424,6 +427,22 @@ test("auction bid API enforces restrictions and first-bid contributions", async 
       3_000,
     );
   });
+  await database.collection("artworks").insertOne({ _id: "artwork", title: "Work", rarity: "common" });
+  for (const settled of [false, true]) {
+    await t.test(`buy now ${settled ? "acknowledges the purchased discovery" : "leaves pending settlement unread"}`, async t => {
+      const auction = { ...base, _id: `purchase-${settled}`, item_id: `purchase-item-${settled}`, viewer: player._id };
+      await database.collection<Auction>("auctions").insertOne(auction);
+      await createArchiveDiscovery(database, player._id, "artwork", auction.item_id, ["standard"], null);
+      await createArchiveDiscovery(database, player._id, "artwork", "unrelated", ["foil"], null);
+      const auctionDependencies = dependencies["@/server/auction-gameplay"] as { settleAuction: typeof settleAuction };
+      t.mock.method(auctionDependencies, "settleAuction", async () => settled);
+      const response = await bid(auction, true);
+      assert.equal(response.status, settled ? 200 : 503);
+      const snapshot = await getArchiveDiscoveries(database, player._id);
+      assert.equal(snapshot.recent.find(entry => entry.sourceItemId === auction.item_id)?.acknowledged, settled);
+      assert.ok(snapshot.unacknowledgedItemIds.includes("unrelated"));
+    });
+  }
 });
 
 test("auction commissions use a clamped coefficient of the final price", () => {
@@ -567,6 +586,7 @@ test("private auctions become public with commission for their viewer", async ()
     await database.collection("auctions").insertMany([
       {
         _id: "private-1",
+        item_id: "private-item",
         viewer: "player-1",
         transferable: true,
         expiration,
@@ -574,18 +594,24 @@ test("private auctions become public with commission for their viewer", async ()
       },
       {
         _id: "non-transferable",
+        item_id: "non-transferable-item",
         viewer: "player-1",
         expiration,
         settlement_status: "active",
       },
       {
         _id: "other-private",
+        item_id: "other-item",
         viewer: "player-2",
         expiration,
         settlement_status: "active",
       },
     ]);
 
+    await database.collection("artworks").insertOne({ _id: "art", title: "Work", rarity: "common" });
+    await createArchiveDiscovery(database, "player-1", "art", "private-item", ["standard"], null);
+    await createArchiveDiscovery(database, "player-1", "art", "non-transferable-item", ["foil"], null);
+    await createArchiveDiscovery(database, "player-2", "art", "other-item", ["standard"], null);
     assert.deepEqual(
       await makePrivateAuctionsPublic(
         database,
@@ -595,6 +621,8 @@ test("private auctions become public with commission for their viewer", async ()
       ),
       ["private-1"],
     );
+    assert.deepEqual((await getArchiveDiscoveries(database, "player-1")).unacknowledgedItemIds, ["non-transferable-item"]);
+    assert.equal((await getArchiveDiscoveries(database, "player-2")).unread, true);
     assert.deepEqual(
       await database.collection("auctions").findOne(
         { _id: "private-1" },
@@ -919,7 +947,10 @@ test("auction settlement notifies the seller without discovering unseen winnings
       });
       await database.collection<GameItem>("items").insertMany([
         { ...item, _id: "authenticator", owner: "winner", status: "displayed", artwork_id: "authentication-art" },
-        { ...item, _id: "authenticated-win", original_style: true, card_renderer: "arcade" },
+        {
+          ...item, _id: "authenticated-win", original_style: true, card_renderer: "arcade",
+          archive_discovery_owner: "seller", archive_seen_at: "2026-09-01T00:00:00.000Z",
+        },
       ]);
       const authenticatedAuction = { ...auction, _id: "authenticated-auction", item_id: "authenticated-win" };
       await database.collection<Auction>("auctions").insertOne(authenticatedAuction);
@@ -928,6 +959,15 @@ test("auction settlement notifies the seller without discovering unseen winnings
       assert.equal(await database.collection("player_artwork_archives").countDocuments({
         owner: "winner", artwork_id: item.artwork_id,
       }), 0);
+      assert.equal(await database.collection("player_artwork_archives").countDocuments({ owner: "seller" }), 0);
+      await database.collection("artworks").insertOne({
+        _id: item.artwork_id, title: "Seller Art", artist: "Artist", rarity: "common",
+      });
+      assert.deepEqual(await registerSeenArchiveItems(database, "winner", ["authenticated-win"]), ["authenticated-win"]);
+      const archive = await database.collection("player_artwork_archives").findOne({ owner: "winner" });
+      assert.deepEqual(archive?.modifiers, ["standard"]);
+      assert.deepEqual(archive?.art_styles, ["arcade"]);
+      assert.equal((await getArchiveDiscoveries(database, "winner")).recent[0]?.sourceItemId, "authenticated-win");
     });
   } finally {
     await client.close();

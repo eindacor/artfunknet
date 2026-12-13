@@ -229,7 +229,8 @@ test("a recent discovery provides an animated overlay and compact status icon wi
     }));
     if (archiveDiscovery) {
       assert.match(html, /aria-label="New archive discovery" class="fa fa-archive thumbnail-archive-discovery" role="img"/);
-      assert.match(html, /<span class="thumbnail-status-watermarks"><i aria-label="New archive discovery" class="fa fa-archive thumbnail-archive-discovery-static" role="img"/);
+      assert.match(html, /aria-label="New archive discovery" class="fa fa-archive thumbnail-archive-discovery-static" role="img"/);
+      assert.doesNotMatch(html, /thumbnail-status-watermarks/, "the discovery icon has its own fixed slot, not a wrapping row");
     } else {
       assert.doesNotMatch(html, /thumbnail-archive-discovery/);
     }
@@ -242,7 +243,7 @@ test("discovery entries link their thumbnail and title while retaining shared va
   const html = renderToStaticMarkup(React.createElement(Component, {
     discoveries: snapshot().recent, onOpenEntry: () => false,
   }));
-  assert.match(html, /aria-label="Recent archive discoveries" tabindex="0"/);
+  assert.match(html, /<aside class="archive-discoveries" aria-label="Recent archive discoveries"><header><h3>Recent discoveries<\/h3><\/header><ul aria-label="Recent discoveries" tabindex="0">/);
   assert.match(html, /class="artwork-thumbnail" data-artwork-id="artwork"/);
   assert.match(html, /<a [^>]+><span class="rarity-text rare">A &amp; B<\/span><\/a>/);
   assert.match(html, /<a [^>]+aria-label="Open archive entry for A &amp; B"><span class="artwork-thumbnail" data-artwork-id="artwork"><\/span><\/a>/);
@@ -260,9 +261,11 @@ test("discovery entries link their thumbnail and title while retaining shared va
     discoveries: standard.map(discovery => ({ ...discovery, modifiers: [...discovery.modifiers] })),
     onOpenEntry: () => false,
   })), /class="item-property-badge property-standard">standard<\/span>/);
-  assert.match(renderToStaticMarkup(React.createElement(Component, {
+  const emptyHtml = renderToStaticMarkup(React.createElement(Component, {
     discoveries: [], onOpenEntry: () => false,
-  })), /No variants discovered yet/);
+  }));
+  assert.match(emptyHtml, /<header><h3>Recent discoveries<\/h3><\/header><p>No variants discovered yet\.<\/p>/);
+  assert.doesNotMatch(emptyHtml, /tabindex/);
 });
 
 test("discovery art-style badges match archive dialog numbering and catalog names without adding Museum Label", () => {
@@ -536,16 +539,43 @@ test("an older acknowledgement cannot clear a newer discovery returned by the se
   hook.dispose();
 });
 
-test("server snapshot and player changes invalidate pending responses, even if abort is ignored", async () => {
+test("server refreshes preserve the current discovery state until revalidated, while player changes reset it", async () => {
   const hook = harness(snapshot(), true);
   hook.start();
   await hook.respond(0, snapshot());
-  assert.equal(hook.update(snapshot("two")).latestId, "two");
+  assert.equal(hook.update(snapshot("two")).latestId, "one");
   assert.equal(hook.requests[1].options.signal?.aborted, true);
-  assert.equal((await hook.respond(1, snapshot("one", false))).latestId, "two");
+  assert.equal((await hook.respond(1, snapshot("one", false))).latestId, "one");
   hook.start();
   hook.update(snapshot("other"), false, "other-player");
   assert.equal((await hook.respond(2, snapshot("two", false))).latestId, "other");
+  hook.dispose();
+});
+
+test("late server props cannot restore older discovery icons or undo an acknowledgement", async () => {
+  const initial = snapshot("old");
+  const hook = harness(initial);
+  hook.start();
+  await hook.respond(0, snapshot("new"));
+  const stale = snapshot("old", false);
+  assert.equal(hook.update(stale).latestId, "new");
+  assert.equal(hook.render().unread, true);
+  hook.start();
+  await hook.respond(1, snapshot("new", false));
+  assert.equal(hook.update(snapshot("older")).unread, false);
+  assert.equal(hook.render().latestId, "new");
+  hook.dispose();
+});
+
+test("returning to a player cannot reuse discovery state from before the player switch", async () => {
+  const hook = harness(snapshot("first"));
+  hook.start();
+  await hook.respond(0, snapshot("first-polled"));
+  hook.update(snapshot("other"), false, "other-player");
+  hook.update(snapshot("returned"), true, "player");
+  hook.start();
+  await hook.reject(1);
+  assert.equal(JSON.parse(hook.requests[2].options.body as string).throughId, "returned");
   hook.dispose();
 });
 

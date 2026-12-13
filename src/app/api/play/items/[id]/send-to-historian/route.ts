@@ -27,6 +27,7 @@ import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
 import { acquireForDisposal } from "@/server/acquire-for-disposal";
 import { getItemDisposalFilter, getItemDisposalPermission } from "@/server/item-permissions";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 type SendToHistorianRequest = {
   questId?: unknown;
@@ -265,6 +266,7 @@ export async function POST(
     );
   }
 
+  await acknowledgeItemDiscoveries(database, auth.session.playerId, [item._id]);
   if (item.status === "displayed") {
     await refreshGalleryMetadata(database, auth.session.playerId);
   }

@@ -19,6 +19,7 @@ import { recordTutorialAction } from "@/server/tutorial";
 import { TutorialElement } from "@/shared/tutorial";
 import { getArchiveAcquisitionUpdate } from "@/server/archive-gameplay";
 import { registerCollectedItems } from "@/server/archive-registration";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 type PlayerRecord = {
   _id: string;
@@ -206,6 +207,7 @@ export async function POST() {
   }
 
   await registerCollectedItems(database, claimedItems);
+  await acknowledgeItemDiscoveries(database, player._id, claimedItems.map((item) => item._id));
   for (const item of claimedItems) {
     await checkItemForHallOfFameStatus(database, item, player).catch((error) => {
       console.error(

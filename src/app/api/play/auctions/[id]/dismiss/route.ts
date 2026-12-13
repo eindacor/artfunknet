@@ -5,6 +5,7 @@ import { getBulkDisposalPermission } from "@/server/bulk-sale";
 import type { GameItem } from "@/server/gameplay";
 import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 type AuctionDismissalPlayer = {
   _id: string;
@@ -62,6 +63,7 @@ export async function POST(
     );
   }
 
+  await acknowledgeItemDiscoveries(database, auth.session.playerId, [auction.item_id]);
   return NextResponse.json({
     status: "ok",
     dismissedAuctionId: auction._id,

@@ -16,6 +16,7 @@ import {
 import { requirePlayerApi } from "@/server/player-api";
 import { getArchiveAcquisitionUpdate } from "@/server/archive-gameplay";
 import { registerCollectedItem } from "@/server/archive-registration";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 type Player = {
   _id: string;
@@ -153,6 +154,7 @@ export async function POST(
     );
   }
   await registerCollectedItem(database, { ...item, ...setter });
+  await acknowledgeItemDiscoveries(database, player._id, [item._id]);
   await recordEconomyMetricsSafely(database, [
     {
       amount,

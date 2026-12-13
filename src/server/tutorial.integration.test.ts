@@ -12,6 +12,7 @@ import * as tutorial from "./tutorial.ts";
 import * as dailyCrate from "./daily-crate.ts";
 import * as archiveGameplay from "./archive-gameplay.ts";
 import * as archiveRegistration from "./archive-registration.ts";
+import * as archiveDiscoveries from "./archive-discoveries.ts";
 import { getNpcDisplayName } from "./npc-gameplay.ts";
 
 type Route = (request: Request, context?: { params: Promise<{ id: string }> }) => Promise<Response>;
@@ -34,6 +35,7 @@ async function loadRoute(db: Db, path: string, extra: Record<string, unknown> = 
     "@/server/tutorial": tutorial, "@/shared/tutorial": elements,
     "@/server/archive-gameplay": archiveGameplay,
     "@/server/archive-registration": archiveRegistration,
+    "@/server/archive-discoveries": archiveDiscoveries,
     "@/server/economy-metrics": { recordEconomyMetricsSafely: async () => {} },
     "@/server/hall-of-fame": { checkItemForHallOfFameStatus: async () => {} },
     "@/server/item-expiration": { removeExpiredTransientItems: async () => {}, getUnexpiredItemFilter: () => ({}),

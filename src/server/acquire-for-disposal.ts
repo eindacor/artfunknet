@@ -7,6 +7,7 @@ import { recordEconomyMetricsSafely } from "./economy-metrics.ts";
 import { checkItemForHallOfFameStatus } from "./hall-of-fame.ts";
 import { getArchiveAcquisitionUpdate } from "./archive-gameplay.ts";
 import { registerCollectedItem } from "./archive-registration.ts";
+import { acknowledgeItemDiscoveries } from "./archive-discoveries.ts";
 import { recordTutorialAction } from "./tutorial.ts";
 import { TutorialElement } from "../shared/tutorial.ts";
 
@@ -72,6 +73,7 @@ export async function acquireForDisposal(database: Db, item: GameItem): Promise<
   const acquired = { ...item, ...setter };
   delete acquired.expires_at;
   await registerCollectedItem(database, acquired);
+  await acknowledgeItemDiscoveries(database, item.owner, [item._id]);
   if (!purchasing) {
     await recordTutorialAction(database, item.owner, TutorialElement.TUTORIAL_CLAIM_ITEM);
   }

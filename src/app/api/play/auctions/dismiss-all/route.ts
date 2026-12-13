@@ -8,6 +8,7 @@ import { type Auction } from "@/server/auction-gameplay";
 import type { GameItem } from "@/server/gameplay";
 import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 type DismissAllPlayer = {
   _id: string;
@@ -108,6 +109,7 @@ export async function POST(request: Request) {
     );
   }
 
+  await acknowledgeItemDiscoveries(database, auth.session.playerId, [...privateItemIds]);
   return NextResponse.json({
     status: "ok",
     dismissed: dismissedAuctionIds.length,

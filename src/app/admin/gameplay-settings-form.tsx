@@ -296,8 +296,8 @@ export default function GameplaySettingsForm({
 
       <ConfigGroup title="Archive">
       <SettingField
-        description="Maximum recent discoveries kept per player. New discoveries replace the oldest records; removing a record also clears its discovery indicators."
-        label="Recent discovery limit"
+        description="Maximum discovery records and thumbnail indicators retained per player. Only the 12 newest entries are shown in Recent discoveries. New records beyond this limit replace the oldest records and clear their indicators."
+        label="Discovery retention limit"
         max={Number.MAX_SAFE_INTEGER - 1}
         min={1}
         onChange={(value) =>

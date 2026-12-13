@@ -104,7 +104,8 @@ function harness() {
 
 test("archive rankings show loading, public totals, current-player indication and shared pagination, including an empty board", () => {
   const initial = load().default;
-  assert.match(renderToStaticMarkup(React.createElement(initial, { playerId: "player", refreshKey: null })), /Loading rankings/);
+  const loadingHtml = renderToStaticMarkup(React.createElement(initial, { playerId: "player", refreshKey: null }));
+  assert.match(loadingHtml, /<header><h3>Archive rankings<\/h3><\/header><div class="archive-leaderboard-content"><p role="status">Loading rankings/);
   for (const board of [snapshot(), { ...snapshot(), records: [], total: 0 }]) {
     const Component = load({
       ...React,
@@ -115,6 +116,8 @@ test("archive rankings show loading, public totals, current-player indication an
     }).default;
     const html = renderToStaticMarkup(React.createElement(Component, { playerId: "player", refreshKey: null }));
     assert.match(html, /aria-label="Archive rankings"/);
+    assert.match(html, /<header><h3>Archive rankings<\/h3><\/header><div class="archive-leaderboard-content">/);
+    assert.doesNotMatch(html, /Ranked by discovered variants/);
     assert.match(html, /aria-label="rankings pages"/);
     assert.doesNotMatch(html, /Loading rankings|aria-busy/);
     if (board.total) {

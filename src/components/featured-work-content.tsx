@@ -20,12 +20,11 @@ export default function FeaturedWorkContent({ archiveDiscovery = false, item, le
       image={item.artwork.image}
       size={360}
       variant="card"
+      waitForIcons
     >
       {archiveDiscovery ? <>
         <ArchiveDiscoveryIcon animated />
-        <span className="thumbnail-status-watermarks">
-          <ArchiveDiscoveryIcon />
-        </span>
+        <ArchiveDiscoveryIcon />
       </> : null}
     </ArtworkThumbnail> : null}
     <span className="home-featured-copy" data-has-effect={legendaryEffect ? true : undefined}>

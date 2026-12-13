@@ -67,6 +67,14 @@ export type PlayerArtworkArchive = {
   archive_count_pending?: boolean;
 };
 
+export function getArchiveDiscoveryOwner(
+  item: Pick<GameItem, "owner" | "transaction_history" | "archive_discovery_owner">,
+): string | null {
+  const latest = item.transaction_history?.at(-1);
+  return latest?.type === "auction" && latest.to_owner === item.owner
+    ? item.owner : item.archive_discovery_owner ?? null;
+}
+
 export function getArchivePropertyOptions(
   archive: {
     modifiers: readonly ArchiveCategory[];

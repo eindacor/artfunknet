@@ -2,6 +2,7 @@ import type { Db } from "mongodb";
 
 import {
   ARCHIVE_CATEGORIES,
+  getArchiveDiscoveryOwner,
   type ArchiveAcquisition,
   type PlayerArtworkArchive,
 } from "./archive-gameplay.ts";
@@ -67,8 +68,8 @@ export async function addItemToArchiveRecord(
 
 export async function registerCollectedItem(database: Db, item: GameItem): Promise<boolean> {
   if (!item.archive_seen_at || item.archive_registration_pending === false) return false;
-  const discoveryOwner = item.archive_discovery_owner;
-  if (!discoveryOwner || !item.archive_acquisition) return false;
+  const discoveryOwner = getArchiveDiscoveryOwner(item);
+  if (!discoveryOwner || discoveryOwner !== item.archive_discovery_owner || !item.archive_acquisition) return false;
   if (item.original || !item.authenticity.identified || item.authenticity.forgery) return false;
   if ("vintage_operation_token" in item && await database.collection<{ _id: string }>("players").findOne({
     _id: item.owner,

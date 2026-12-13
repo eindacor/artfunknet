@@ -8,7 +8,9 @@ import { MongoClient, type Db } from "mongodb";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
 import { returnAuctionForgery } from "./auction-forgery-return.ts";
-import { createAuction, createCollectorResaleAuction } from "./auction-gameplay.ts";
+import { AUCTION_HOUSE_OWNER_ID, createAuction, createCollectorResaleAuction, settleAuction } from "./auction-gameplay.ts";
+import { getArchiveDiscoveries } from "./archive-discoveries.ts";
+import { registerSeenArchiveItems } from "./archive-seen.ts";
 import { creditItemDisposal, getBulkDisposalPermission } from "./bulk-sale.ts";
 import { settleGalleryEarnings } from "./collection-gameplay.ts";
 import {
@@ -142,6 +144,66 @@ async function adminBalanceRoute(db: Db) {
     },
   }) as (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response>;
 }
+
+test("viewed auction wins discover frozen variants after genuine authentication, never after forgery detection", async t => {
+  const server = await MongoMemoryServer.create();
+  const client = await new MongoClient(server.getUri()).connect();
+  t.after(async () => { await client.close(); await server.stop(); });
+  for (const kind of ["public", "resale", "forgery"] as const) {
+    await t.test(kind, async () => {
+      const db = client.db(`auction-discovery-${kind}`);
+      const artwork = { _id: "art", title: "Auction work", artist: "Artist", rarity: "common", medium: "Oil", date: 2026 };
+      await db.collection("artworks").insertOne(artwork);
+      const item = {
+        ...forgery(), _id: "auction-discovery", owner: kind === "public" ? AUCTION_HOUSE_OWNER_ID : "seller",
+        status: "auctioned", original: false, foil: true, original_style: true, card_renderer: "zine",
+        condition: 1, level: 1, roll_count: 0,
+        values: { actual: 1_000, sell: 500, purchase: 1_000, auction_min: 800, collector: 1_400, dealer: 1_200 },
+        authenticity: { ...forgery().authenticity, identified: false, forgery: kind === "forgery" },
+        archive_acquisition: { modifiers: ["standard", "foil"], art_style: "arcade" },
+        archive_discovery_owner: kind === "public" ? null : "seller",
+        archive_seen_at: "2026-09-01T00:00:00.000Z", archive_registration_pending: false,
+        transaction_history: [],
+      } as GameItem;
+      await seed(db, item);
+      await db.collection("players").updateOne({ _id: "buyer" }, { $set: { "profile.bank_balance": 10_000 } });
+      const created = await createAuction(db, { ...item, artwork } as HydratedGameItem, {
+        sellerId: kind === "public" ? null : "seller", sellerName: "Seller",
+        startingBid: 800, buyNow: null, durationMinutes: 60,
+      });
+      const auction = { ...created, current_winner_id: "buyer", current_winner_name: "Buyer", has_bid: true };
+      await db.collection("auctions").updateOne({ _id: auction._id }, { $set: {
+        current_winner_id: auction.current_winner_id, current_winner_name: auction.current_winner_name, has_bid: true,
+      } });
+      assert.equal(await settleAuction(db, auction), true);
+      assert.equal(await db.collection("player_artwork_archives").countDocuments(), 0);
+      assert.deepEqual(await registerSeenArchiveItems(db, "buyer", [item._id]), [item._id]);
+      const seen = await db.collection<GameItem>("items").findOne({ _id: item._id });
+      assert.equal(seen?.archive_discovery_owner, "buyer");
+      assert.notEqual(seen?.archive_seen_at, item.archive_seen_at, "the seller's view is not reused");
+      assert.equal(seen?.archive_registration_pending, true, "the seller's completed registration cannot suppress the winner's");
+      assert.equal(await db.collection("player_artwork_archives").countDocuments(), 0, "viewing alone cannot authenticate a win");
+      const authenticate = await itemRoute("authenticate", db);
+      const response = await authenticate(new Request("http://localhost"), { params: Promise.resolve({ id: item._id }) });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).forgery, kind === "forgery");
+      const archive = await db.collection("player_artwork_archives").findOne({ owner: "buyer" });
+      if (kind === "forgery") {
+        assert.equal(archive, null);
+      } else {
+        assert.deepEqual(archive?.modifiers, ["standard", "foil"]);
+        assert.deepEqual(archive?.art_styles, ["arcade"], "later style changes do not replace the acquisition snapshot");
+      }
+      assert.equal(await db.collection("player_artwork_archives").countDocuments({ owner: "seller" }), 0);
+      assert.equal((await db.collection("players").findOne({ _id: "buyer" }))?.profile.archive_variant_count ?? 0,
+        kind === "forgery" ? 0 : 3);
+      await archiveRegistration.registerPendingArchiveItems(db, "buyer");
+      const discoveries = await getArchiveDiscoveries(db, "buyer");
+      assert.equal(discoveries.recent.length, kind === "forgery" ? 0 : 1);
+      if (kind !== "forgery") assert.equal(discoveries.recent[0].sourceItemId, item._id);
+    });
+  }
+});
 
 test("auction forgery returns settle once, compensate failures, and preserve provenance", async (t) => {
   const server = await MongoMemoryServer.create();

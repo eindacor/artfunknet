@@ -10,6 +10,7 @@ import {
   type ArtHistorianQuest,
 } from "./art-historian-gameplay.ts";
 import { deleteCommunityReactions } from "./community-reaction-cleanup.ts";
+import { acknowledgeItemDiscoveries } from "./archive-discoveries.ts";
 import type { ArtworkRarity, GameItem } from "./gameplay.ts";
 import { getGameplaySettings } from "./game-settings.ts";
 import { transferHallOfFameItems } from "./hall-of-fame.ts";
@@ -554,6 +555,7 @@ async function finishCreditedBulkOperation(
     status: "bulk_sale_pending" | "bulk_donate_pending";
   },
 ) {
+  await acknowledgeItemDiscoveries(database, playerId, operation.items.map((item) => item._id));
   const hallOfFameIds = await transferHallOfFameItems(
     database,
     operation.items,

@@ -13,6 +13,7 @@ import { getGameplaySettings } from "@/server/game-settings";
 import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
 import { createPlayerNotification } from "@/server/player-notifications";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 type Player = {
   _id: string;
@@ -214,6 +215,7 @@ export async function POST(
         { status: 503 },
       );
     }
+    await acknowledgeItemDiscoveries(database, player._id, [auction.item_id]);
   }
 
   return NextResponse.json({

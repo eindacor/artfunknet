@@ -324,8 +324,8 @@ test("admin gameplay settings edit and submit independent gallery and archive li
   assert.equal(field(tree, "Artwork centerline height").props.value, 140);
   assert.equal(cameraField(tree).props.value, 600);
   assert.equal(visitorField(tree).props.value, 0.8);
-  assert.equal(field(tree, "Recent discovery limit").props.value, 20);
-  (field(tree, "Recent discovery limit").props.onChange as (value: number) => void)(30);
+  assert.equal(field(tree, "Discovery retention limit").props.value, 100);
+  (field(tree, "Discovery retention limit").props.onChange as (value: number) => void)(30);
   (cameraField(tree).props.onChange as (value: number) => void)(1250);
   (visitorField(tree).props.onChange as (value: number) => void)(0.55);
   (field(tree, "Camera height").props.onChange as (value: number) => void)(175);
@@ -337,7 +337,7 @@ test("admin gameplay settings edit and submit independent gallery and archive li
   assert.equal(visitorField(tree).props.value, 0.55);
   assert.equal(field(tree, "Camera height").props.value, 175);
   assert.equal(field(tree, "Artwork centerline height").props.value, 160);
-  assert.equal(field(tree, "Recent discovery limit").props.value, 30);
+  assert.equal(field(tree, "Discovery retention limit").props.value, 30);
   const debugTab = elements(tree).find(element => element.props.role === "tab" && element.props.children === "debug")!;
   (debugTab.props.onClick as () => void)();
   tree = render();
@@ -345,8 +345,8 @@ test("admin gameplay settings edit and submit independent gallery and archive li
   assert.equal(visitorField(tree).props.value, 0.8);
   assert.equal(field(tree, "Camera height").props.value, 158);
   assert.equal(field(tree, "Artwork centerline height").props.value, 140);
-  assert.equal(field(tree, "Recent discovery limit").props.value, 20);
-  (field(tree, "Recent discovery limit").props.onChange as (value: number) => void)(5);
+  assert.equal(field(tree, "Discovery retention limit").props.value, 100);
+  (field(tree, "Discovery retention limit").props.onChange as (value: number) => void)(5);
   (cameraField(tree).props.onChange as (value: number) => void)(450);
   (visitorField(tree).props.onChange as (value: number) => void)(1.35);
   (field(tree, "Camera height").props.onChange as (value: number) => void)(185);
@@ -1894,7 +1894,6 @@ test("shared item status icons render every applicable auction marker", async ()
   );
   const html = renderToStaticMarkup(
     React.createElement(thumbnail.ItemStatusIcons, {
-      archiveDiscovery: true,
       item: {
         card_renderer: "retro-game-box",
         permanent: true,
@@ -1912,10 +1911,10 @@ test("shared item status icons render every applicable auction marker", async ()
     "Art style applied",
     "Being repaired",
     "Up for auction",
-    "New archive discovery",
   ]) {
     assert.match(html, new RegExp(`aria-label="${label}"`));
   }
+  assert.doesNotMatch(html, /New archive discovery/, "discoveries have a fixed slot outside the status row");
 });
 
 test("featured discoveries use the compact fallback without adding unrelated item status icons", async () => {
@@ -1943,11 +1942,11 @@ test("featured discoveries use the compact fallback without adding unrelated ite
     const html = renderToStaticMarkup(React.createElement(FeaturedWorkContent, { archiveDiscovery, item }));
     if (archiveDiscovery) {
       assert.match(html, /class="fa fa-archive thumbnail-archive-discovery"/);
-      assert.match(html, /<span class="thumbnail-status-watermarks"><i aria-label="New archive discovery" class="fa fa-archive thumbnail-archive-discovery-static"/);
+      assert.match(html, /class="fa fa-archive thumbnail-archive-discovery-static"/);
     } else {
       assert.doesNotMatch(html, /thumbnail-archive-discovery|thumbnail-status-watermarks/);
     }
-    assert.doesNotMatch(html, /fa-gavel/);
+    assert.doesNotMatch(html, /thumbnail-status-watermarks|fa-gavel/);
   }
 });
 

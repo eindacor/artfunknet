@@ -37,7 +37,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   for (const config of [previous.actual, previous.debug]) {
     assert.equal(config.galleryCameraHeightCm, 158);
     assert.equal(config.galleryArtworkCenterHeightCm, 140);
-    assert.equal(config.archiveDiscoveryLimit, 20);
+    assert.equal(config.archiveDiscoveryLimit, 100);
   }
   await database.collection<archiveDiscoveries.ArchiveDiscovery>("archive_discoveries").insertMany(
     ["player", "inactive-player"].flatMap(owner => Array.from({ length: 4 }, (_, i) => ({
@@ -167,7 +167,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   const withoutHeights = await settingsCore.getGameplaySettings(database);
   assert.equal(withoutHeights.active.galleryCameraHeightCm, 158);
   assert.equal(withoutHeights.active.galleryArtworkCenterHeightCm, 140);
-  assert.equal(withoutHeights.active.archiveDiscoveryLimit, 20);
+  assert.equal(withoutHeights.active.archiveDiscoveryLimit, 100);
   await metadata.updateOne({ _id: "gameplay-settings" }, {
     $set: {
       "gameplay.configs.actual.gallery_overview_distance_cm": -20,
@@ -182,7 +182,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   const invalidHeights = await settingsCore.getGameplaySettings(database);
   assert.equal(invalidHeights.active.galleryCameraHeightCm, 158);
   assert.equal(invalidHeights.active.galleryArtworkCenterHeightCm, 140);
-  assert.equal(invalidHeights.active.archiveDiscoveryLimit, 20);
+  assert.equal(invalidHeights.active.archiveDiscoveryLimit, 100);
   await metadata.replaceOne({ _id: "gameplay-settings" }, {
     _id: "gameplay-settings", gameplay: { daily_drop_count: 12, gallery_visitor_scale: 1.2, gallery_zoom_distance_cm: 875 },
   });

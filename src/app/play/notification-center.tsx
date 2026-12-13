@@ -183,7 +183,7 @@ export default function NotificationCenter({
         onClick={() => setOpen((current) => !current)}
         ref={buttonRef}
       />
-      <FloatingPopover
+      {open ? <FloatingPopover
         anchorRef={buttonRef}
         ariaLabel="Notifications"
         className="header-notification-popover"
@@ -273,7 +273,7 @@ export default function NotificationCenter({
             {error}
           </p>
         </div>
-      </FloatingPopover>
+      </FloatingPopover> : null}
     </>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ArtworkArtStyleAdjustment } from "@/server/gameplay";
 import { getArtworkImageUrl, type ArtworkImageMetadata } from "@/server/artwork-image-url";
 import { useArtworkImageScope } from "./artwork-image-scope";
@@ -23,6 +23,7 @@ type ArtworkThumbnailProps = {
   adjustment?: ArtworkArtStyleAdjustment;
   fixedFocalPoint?: boolean;
   sourceUrl?: string;
+  waitForIcons?: boolean;
 };
 
 export default function ArtworkThumbnail({
@@ -48,19 +49,35 @@ function LoadedArtworkThumbnail({
   adjustment,
   fixedFocalPoint = false,
   sourceUrl,
+  waitForIcons = false,
 }: Omit<ArtworkThumbnailProps, "artworkId" | "image" | "variant"> & { sourceUrl: string }) {
   const [imageState, setImageState] = useState<
     { status: "ready"; aspectRatio: number } | { status: "error" } | null
   >(null);
+  const [fontState, setFontState] = useState<"ready" | "error" | null>(null);
+  useEffect(() => {
+    if (!waitForIcons) return;
+    let active = true;
+    const loading = document.fonts?.load('900 12px "Font Awesome 7 Free"') ?? Promise.resolve();
+    void loading.then(
+      () => { if (active) setFontState("ready"); },
+      () => { if (active) setFontState("error"); },
+    );
+    return () => { active = false; };
+  }, [waitForIcons]);
+  const status = imageState?.status === "error" || (waitForIcons && fontState === "error")
+    ? "error"
+    : imageState?.status === "ready" && (!waitForIcons || fontState === "ready")
+      ? "ready" : "loading";
   const imageAspectRatio = imageState?.status === "ready" ? imageState.aspectRatio : null;
   const position = adjustment && getArtworkImageBackgroundPosition(adjustment);
   const translation = adjustment && getArtworkImageZoomTranslation(adjustment);
 
   return (
     <span
-      aria-busy={!imageState || undefined}
+      aria-busy={status === "loading" || undefined}
       className={`artwork-thumbnail ${className}`.trim()}
-      data-artwork-image-state={imageState?.status ?? "loading"}
+      data-artwork-image-state={status}
       style={{ width: size, height: size, containerType: fixedFocalPoint ? "size" : undefined }}
     >
       <Image
@@ -71,7 +88,7 @@ function LoadedArtworkThumbnail({
         height={fixedFocalPoint && imageAspectRatio ? Math.max(1, Math.round(size / imageAspectRatio)) : undefined}
         sizes={`${size}px`}
         src={sourceUrl}
-        aria-hidden={imageState?.status === "error" || undefined}
+        aria-hidden={status === "error" || undefined}
         onLoad={event => {
           const { naturalWidth, naturalHeight } = event.currentTarget;
           if (naturalWidth && naturalHeight) {
@@ -87,10 +104,12 @@ function LoadedArtworkThumbnail({
         } : undefined}
         unoptimized
       />
-      {imageState?.status === "ready" ? children : null}
-      {imageState?.status === "error" ? (
-        <span className="artwork-thumbnail-fallback" role="img" aria-label="Artwork image unavailable" title="Artwork image unavailable">
-          <i aria-hidden="true" className="fa fa-picture-o" />
+      {status === "ready" ? children : null}
+      {status === "error" ? (
+        <span className="artwork-thumbnail-fallback" role="img"
+          aria-label={imageState?.status === "error" ? "Artwork image unavailable" : "Artwork preview unavailable"}
+          title={imageState?.status === "error" ? "Artwork image unavailable" : "Artwork preview unavailable"}>
+          <span aria-hidden="true">?</span>
         </span>
       ) : null}
     </span>

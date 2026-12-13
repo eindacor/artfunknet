@@ -10,6 +10,7 @@ import { transferHallOfFameItems } from "@/server/hall-of-fame";
 import { removeExpiredTransientItems } from "@/server/item-expiration";
 import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 export async function POST(request: Request) {
   const auth = await requirePlayerApi();
@@ -74,6 +75,7 @@ export async function POST(request: Request) {
         );
   const deletedIds = deletableIds.filter((itemId) => !remainingIds.has(itemId));
 
+  await acknowledgeItemDiscoveries(database, auth.session.playerId, [...deletedIds, ...preservedIds]);
   await deleteCommunityReactions(database, "item", deletedIds);
 
   const declined = deletedIds.length + preservedIds.size;

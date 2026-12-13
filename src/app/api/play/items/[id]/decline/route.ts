@@ -6,6 +6,7 @@ import type { GameItem } from "@/server/gameplay";
 import { transferIfHallOfFameItem } from "@/server/hall-of-fame";
 import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
+import { acknowledgeItemDiscoveries } from "@/server/archive-discoveries";
 
 export async function POST(
   request: Request,
@@ -44,6 +45,9 @@ export async function POST(
         { status: 409 },
       );
     }
+  }
+  await acknowledgeItemDiscoveries(database, auth.session.playerId, [id]);
+  if (!preserved) {
     await deleteCommunityReactions(database, "item", [id]);
   }
 

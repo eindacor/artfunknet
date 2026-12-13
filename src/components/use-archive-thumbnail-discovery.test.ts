@@ -6,6 +6,7 @@ import ts from "typescript";
 
 import { getArchiveThumbnailDiscoveryId } from "./use-archive-thumbnail-discovery.ts";
 import type { observeArchiveThumbnails } from "./use-archive-thumbnail-discovery.ts";
+import { getArchiveDiscoveryOwner } from "../server/archive-gameplay.ts";
 
 const source = ts.transpileModule(
   await readFile(new URL("./use-archive-thumbnail-discovery.ts", import.meta.url), "utf8"),
@@ -66,7 +67,11 @@ function harness(ids: string[], discoveryCount = 0) {
   }[] = [];
   const loaded = runInNewContext(`${source}\nexports`, {
     exports: {}, AbortController, Event, window, document,
-    require: () => ({ useEffect() {} }),
+    require(id: string) {
+      if (id === "react") return { useEffect() {} };
+      if (id === "../server/archive-gameplay.ts") return { getArchiveDiscoveryOwner };
+      assert.fail(`Unexpected dependency: ${id}`);
+    },
     IntersectionObserver: class {
       constructor(callback: typeof onIntersections) { onIntersections = callback; }
       observe(element: object) { observed.add(element); }
@@ -135,12 +140,30 @@ function harness(ids: string[], discoveryCount = 0) {
 }
 
 test("only the recipient's revealed, settled thumbnails are eligible for observation", () => {
-  const item = { _id: "item", archive_discovery_owner: "player" };
+  const item = { _id: "item", owner: "player", transaction_history: [], archive_discovery_owner: "player" };
   assert.equal(getArchiveThumbnailDiscoveryId(item, "player", false), "item");
   assert.equal(getArchiveThumbnailDiscoveryId(item, "player", true), undefined);
   assert.equal(getArchiveThumbnailDiscoveryId(item, "player", false, true), undefined);
   assert.equal(getArchiveThumbnailDiscoveryId(item, "other", false), undefined);
   assert.equal(getArchiveThumbnailDiscoveryId({ ...item, archive_seen_at: "seen" }, "player", false), undefined);
+});
+
+test("auction winners can discover seen-by-seller and public lots, but historical wins do not authorize later transfers", () => {
+  const transaction = {
+    type: "auction" as const, from_owner: "seller", to_owner: "winner",
+    occurred_at: "2026-12-12T12:00:00.000Z", source: "auction house",
+  };
+  const item = {
+    _id: "won", owner: "winner", transaction_history: [transaction],
+    archive_discovery_owner: "seller", archive_seen_at: "seller-seen",
+  };
+  assert.equal(getArchiveThumbnailDiscoveryId(item, "winner", false), "won");
+  assert.equal(getArchiveThumbnailDiscoveryId(item, "seller", false), undefined);
+  assert.equal(getArchiveThumbnailDiscoveryId({ ...item, archive_discovery_owner: null }, "winner", false), "won");
+  assert.equal(getArchiveThumbnailDiscoveryId({ ...item, archive_discovery_owner: "winner" }, "winner", false), undefined);
+  assert.equal(getArchiveThumbnailDiscoveryId({
+    ...item, transaction_history: [transaction, { ...transaction, type: "transfer" }],
+  }, "winner", false), undefined);
 });
 
 test("mounting or scrolling past offscreen thumbnails does not register them", () => {
