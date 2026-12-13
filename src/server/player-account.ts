@@ -116,6 +116,7 @@ export function createDefaultPlayerProfile(
     screen_name: screenName,
     active: true,
     bank_balance: 100_000,
+    archive_variant_count: 0,
     card_style_consumables: {},
     daily_crate: { time_zone: null, last_claimed_at: null },
     last_login: now.toISOString(),

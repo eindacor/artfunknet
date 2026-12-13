@@ -6,6 +6,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 
 import { getPlayerAuctionEscrow } from "./auction-gameplay.ts";
 import {
+  acceptLiveAuctionBid,
   createInitialLiveAuctionState,
   getAdvancedLiveAuctionState,
   getLiveAuctionAdminView,
@@ -18,6 +19,37 @@ import {
   removeLiveAuctionBufferedItem,
   stopLiveAuction,
 } from "./live-auction-event.ts";
+
+test("accepted live-auction winnings await authentication before archive registration", async t => {
+  const server = await MongoMemoryServer.create();
+  const client = await new MongoClient(server.getUri()).connect();
+  t.after(async () => { await client.close(); await server.stop(); });
+  const database = client.db("live-auction-archive");
+  await database.collection("players").insertOne({
+    _id: "winner", active: true, screen_name: "Winner",
+    profile: { bank_balance: 100, inventory_cap: 10, playthrough_stats: {} },
+  });
+  await database.collection("artworks").insertOne({ _id: "art", title: "Test", artist: "Artist", rarity: "common" });
+  await database.collection("items").insertOne({
+    _id: "item", artwork_id: "art", owner: "system:live-auction", status: "auctioned",
+    original_style: true, card_renderer: "arcade", mint: false,
+    authenticity: { identified: true, forgery: false },
+    values: { actual: 1000, auction_min: 500 }, transaction_history: [],
+  });
+  await database.collection("metadata").insertOne({
+    ...createInitialLiveAuctionState(), live: true, hidden: false,
+    current_item_id: "item", current_bid: 500, minimum_bid: 550,
+    winner_id: "winner", winner_name: "Winner",
+  });
+  await acceptLiveAuctionBid(database, "admin");
+  const item = await database.collection("items").findOne({ _id: "item" });
+  assert.equal(item?.owner, "winner");
+  assert.equal(item?.status, "claimed");
+  assert.equal(item?.authenticity.identified, false);
+  assert.equal(item?.archive_acquisition.art_style, "arcade");
+  assert.equal(item?.archive_registration_pending, true);
+  assert.equal(await database.collection("player_artwork_archives").countDocuments(), 0);
+});
 
 test("Twitch stream URLs normalize to a canonical channel URL", () => {
   assert.equal(

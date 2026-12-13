@@ -14,6 +14,8 @@ import {
   removeExpiredTransientItems,
 } from "@/server/item-expiration";
 import { requirePlayerApi } from "@/server/player-api";
+import { getArchiveAcquisitionUpdate } from "@/server/archive-gameplay";
+import { registerCollectedItem } from "@/server/archive-registration";
 
 type Player = {
   _id: string;
@@ -111,6 +113,7 @@ export async function POST(
   const setter: Partial<GameItem> = {
     status: "claimed",
     date_received: now,
+    ...getArchiveAcquisitionUpdate(item),
   };
   if (rollCountEffect) {
     setter.roll_count = Math.floor(
@@ -149,6 +152,7 @@ export async function POST(
       { status: 409 },
     );
   }
+  await registerCollectedItem(database, { ...item, ...setter });
   await recordEconomyMetricsSafely(database, [
     {
       amount,

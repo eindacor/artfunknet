@@ -7,7 +7,6 @@ import { getArtworkThumbnailAdjustment } from "./item-cards/artwork-image-adjust
 
 type ItemStatusIconItem = Pick<
   HydratedGameItem,
-  | "archivePermission"
   | "card_renderer"
   | "repairing"
   | "status"
@@ -17,6 +16,7 @@ type ItemStatusIconItem = Pick<
 
 export default function ItemThumbnail({
   alt = "",
+  archiveDiscovery = false,
   className,
   item,
   researchTarget = false,
@@ -24,11 +24,11 @@ export default function ItemThumbnail({
   size = 72,
 }: {
   alt?: string;
+  archiveDiscovery?: boolean;
   className?: string;
   item: Pick<
     HydratedGameItem,
     | "artwork_id"
-    | "archivePermission"
     | "card_renderer"
     | "date_received"
     | "expires_at"
@@ -54,7 +54,9 @@ export default function ItemThumbnail({
         <span aria-hidden="true" className="thumbnail-foil-shine" />
       ) : null}
       <ItemExpirationTint item={item} />
+      {archiveDiscovery ? <ArchiveDiscoveryIcon animated /> : null}
       <ItemStatusIcons
+        archiveDiscovery={archiveDiscovery}
         item={item}
         researchTarget={researchTarget}
         showDisplayStatus={showDisplayStatus}
@@ -63,12 +65,25 @@ export default function ItemThumbnail({
   );
 }
 
+export function ArchiveDiscoveryIcon({ animated = false }: { animated?: boolean }) {
+  return (
+    <i
+      aria-label="New archive discovery"
+      className={`fa fa-archive ${animated ? "thumbnail-archive-discovery" : "thumbnail-archive-discovery-static"}`}
+      role="img"
+      title="New archive discovery"
+    />
+  );
+}
+
 export function ItemStatusIcons({
+  archiveDiscovery = false,
   className = "",
   item,
   researchTarget = false,
   showDisplayStatus = false,
 }: {
+  archiveDiscovery?: boolean;
   className?: string;
   item: ItemStatusIconItem;
   researchTarget?: boolean | "submitted";
@@ -80,7 +95,6 @@ export function ItemStatusIcons({
   const isDealerOffer = item.status === "for_sale";
   const isCollectorSale =
     item.status === "claimed" && item.tags.includes("for sale");
-  const isArchivable = item.archivePermission?.allowed === true;
   const isDisplayed = showDisplayStatus && item.status === "displayed";
 
   if (
@@ -90,9 +104,9 @@ export function ItemStatusIcons({
     !isAuctioned &&
     !isDealerOffer &&
     !isCollectorSale &&
-    !isArchivable &&
     !item.permanent &&
-    !isDisplayed
+    !isDisplayed &&
+    !archiveDiscovery
   ) {
     return null;
   }
@@ -155,13 +169,7 @@ export function ItemStatusIcons({
           role="img"
         />
       ) : null}
-      {isArchivable ? (
-        <i
-          aria-label="Can be archived"
-          className="fa fa-archive thumbnail-archivable"
-          role="img"
-        />
-      ) : null}
+      {archiveDiscovery ? <ArchiveDiscoveryIcon /> : null}
     </span>
   );
 }

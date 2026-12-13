@@ -53,7 +53,6 @@ test("player view settings preserve valid saved choices", () => {
         keepLegendaries: true,
         keepMasterpieces: true,
         keepUnfoundQuestTargets: true,
-        keepUnarchived: true,
       },
     }),
     {
@@ -90,7 +89,6 @@ test("player view settings preserve valid saved choices", () => {
         keepLegendaries: true,
         keepMasterpieces: true,
         keepUnfoundQuestTargets: true,
-        keepUnarchived: true,
       },
     },
   );

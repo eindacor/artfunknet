@@ -19,8 +19,7 @@ test("archives hide inactive and missing artworks without deleting archive recor
   ]);
   const archives = ["active", "inactive", "missing"].map(id => ({
     _id: `archive-${id}`, artwork_id: id, owner: "player",
-    entries: [{ source_item_id: id, modifiers: ["standard"], art_style: "arcade", value: 10, archived_at: "2026-01-01" }],
-    combined_value: 10, archived_count: 1,
+    modifiers: ["standard"], art_styles: ["arcade"],
   })) as PlayerArtworkArchive[];
   await db.collection<PlayerArtworkArchive>("player_artwork_archives").insertMany(archives);
   const hydrated = await hydratePlayerArtworkArchives(db, archives);

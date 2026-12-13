@@ -504,6 +504,10 @@ async function transferItemsToArtfunkel(
         : undefined;
       const snapshotSource = { ...currentItem };
       delete snapshotSource.vintage_operation_token;
+      if (snapshotSource.bulk_disposal_status) snapshotSource.status = snapshotSource.bulk_disposal_status;
+      delete snapshotSource.bulk_disposal_status;
+      delete snapshotSource.bulk_sale_operation;
+      delete snapshotSource.bulk_donation_operation;
       const itemSnapshot: HallOfFameItemSnapshot = {
         ...snapshotSource,
         ...(snapshotArtwork
@@ -541,6 +545,7 @@ async function transferItemsToArtfunkel(
           expires_at: "",
           bulk_sale_operation: "",
           bulk_donation_operation: "",
+          bulk_disposal_status: "",
         },
         $push: {
           transaction_history: {

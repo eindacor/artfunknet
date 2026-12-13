@@ -22,6 +22,7 @@ import {
   transferHallOfFameItems,
 } from "./hall-of-fame.ts";
 import { createPlayerNotification } from "./player-notifications.ts";
+import { getArchiveAcquisitionUpdate } from "./archive-gameplay.ts";
 import { RAFFLE_OWNER_ID } from "./raffle-core.ts";
 
 export { RAFFLE_OWNER_ID } from "./raffle-core.ts";
@@ -366,6 +367,8 @@ export async function settleRaffleIfDue(
             owner: player._id,
             status: "claimed",
             date_received: now.toISOString(),
+            archive_discovery_owner: player._id,
+            ...getArchiveAcquisitionUpdate(originalPrizes.find((item) => item._id === prize.item_id)!),
             "authenticity.liable": player._id,
             "authenticity.original_owner": player._id,
           },

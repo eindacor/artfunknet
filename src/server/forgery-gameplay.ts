@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import type { Db } from "mongodb";
 import type { GameplayConfig } from "./game-settings.ts";
 import { recordEconomyMetricsSafely } from "./economy-metrics.ts";
@@ -17,14 +15,6 @@ import {
 import { applyXp, getCapsForLevel, getXpChunk } from "./collection-gameplay.ts";
 import type { ArchiveCategory, PlayerArtworkArchive } from "./archive-gameplay.ts";
 import { createPlayerNotification } from "./player-notifications.ts";
-import {
-  getArtworkEffectNumberParameter,
-  getDisplayedArtworkEffect,
-} from "./artwork-effects.ts";
-import {
-  MASTERPIECE_EFFECT_CODES,
-  rollEffectChance,
-} from "./masterpiece-effects.ts";
 
 export const BASE_FORGERY_QUALITY = 0.5;
 export const FORGERY_LIABILITY_DELAY_MS = 6 * 60 * 60 * 1000;
@@ -328,7 +318,7 @@ export function getForgeryReturnPermission(
 }
 
 export function validateForgerySelection(
-  archive: Pick<PlayerArtworkArchive, "entries">,
+  archive: Pick<PlayerArtworkArchive, "modifiers" | "art_styles">,
   modifiers: unknown,
   artStyle: unknown,
 ): { modifiers: Exclude<ArchiveCategory, "standard">[]; artStyle: string } {
@@ -338,7 +328,7 @@ export function validateForgerySelection(
   const selectable = ["mint", "foil", "unlocked", "seasonal", "vintage", "lottery"] as const;
   const unique = new Set(modifiers);
   if (unique.size !== modifiers.length) throw new Error("Duplicate modifiers are not allowed.");
-  const archived = new Set(archive.entries.flatMap((entry) => entry.modifiers));
+  const archived = new Set(archive.modifiers);
   for (const modifier of unique) {
     if (!selectable.includes(modifier as (typeof selectable)[number]) || !archived.has(modifier as ArchiveCategory)) {
       throw new Error(`The ${modifier} modifier is not represented in this archive.`);
@@ -347,7 +337,7 @@ export function validateForgerySelection(
   if (typeof artStyle !== "string" || artStyle.length === 0) {
     throw new Error("Choose a valid art style.");
   }
-  const archivedStyles = new Set(archive.entries.map((entry) => entry.art_style));
+  const archivedStyles = new Set(archive.art_styles);
   if (artStyle !== "museum" && !archivedStyles.has(artStyle)) {
     throw new Error("That art style is not represented in this archive.");
   }
@@ -485,80 +475,6 @@ export function getUndetectedForgeryExitRecipient(
   return forgerId;
 }
 
-export async function rewardUndetectedForgeryExit(
-  database: Db,
-  item: HeatItem & GameItem,
-  {
-    artworkTitle,
-    method,
-    removedByPlayerId,
-  }: {
-    artworkTitle: string;
-    method: "sale" | "donation" | "collector";
-    removedByPlayerId: string;
-  },
-): Promise<number> {
-  const forgerId = getUndetectedForgeryExitRecipient(
-    item,
-    removedByPlayerId,
-  );
-  if (!forgerId) return 0;
-
-  const returnEffect = await getDisplayedArtworkEffect(
-    database,
-    forgerId,
-    MASTERPIECE_EFFECT_CODES.forgeryReturn,
-  );
-  if (rollEffectChance(returnEffect)) {
-    const expirationMinutes = Math.max(
-      1,
-      getArtworkEffectNumberParameter(
-        returnEffect,
-        "expiration_minutes",
-        10,
-      ),
-    );
-    const returnedAt = new Date();
-    const returnedItem = {
-      ...structuredClone(item),
-      _id: randomUUID(),
-      owner: forgerId,
-      status: "unclaimed" as const,
-      source: "returned forgery",
-      revealed: true,
-      date_received: returnedAt.toISOString(),
-      expires_at: new Date(
-        returnedAt.getTime() + expirationMinutes * 60_000,
-      ).toISOString(),
-      tags: [],
-      repairing: false,
-    } as GameItem & { artwork?: unknown };
-    delete returnedItem.artwork;
-    await database.collection<GameItem>("items").insertOne(returnedItem);
-    await createPlayerNotification(database, forgerId, {
-      kind: "success",
-      message: `Your undetected forgery of ${artworkTitle} resurfaced in your loot for ${expirationMinutes} minutes.`,
-      dedupeUnread: false,
-    });
-  }
-
-  const multiplier = calculateForgeryOffloadXpMultiplier(item, method);
-  const amount = await awardForgeryXpChunk(
-    database,
-    forgerId,
-    multiplier,
-    "forgery-offload",
-  );
-  if (amount === 0) return 0;
-
-  await createPlayerNotification(database, forgerId, {
-    kind: "success",
-    message: `Your forgery of ${artworkTitle} left the game undetected through a ${method}, earning you ${amount.toLocaleString()} XP.`,
-    dedupeUnread: false,
-  });
-  return amount;
-}
-
 export function calculateForgeryOffloadXpMultiplier(
   item: HeatItem,
   method: "sale" | "donation" | "collector",
@@ -594,34 +510,34 @@ export async function awardForgeryXpAmount(
   source = "forgery-reward",
 ): Promise<number> {
   amount = Math.max(0, Math.floor(amount));
-  const player = await database.collection<{
+  const players = database.collection<{
     _id: string;
     active: boolean;
     profile: { level: number; xp: number; lottery_tickets: number };
-  }>("players").findOne({ _id: playerId, active: true });
-  if (!player || amount === 0) return 0;
-  const progress = applyXp(player.profile.level, player.profile.xp, amount);
-  const updated = await database.collection<{
-    _id: string;
-    active: boolean;
-    profile: { level: number; xp: number; lottery_tickets: number };
-  }>("players").updateOne(
-    { _id: playerId, active: true, "profile.level": player.profile.level, "profile.xp": player.profile.xp },
-    {
-      $set: {
-        "profile.level": progress.level,
-        "profile.xp": progress.xp,
-        ...Object.fromEntries(Object.entries(getCapsForLevel(progress.level)).map(([key, value]) => [`profile.${key}`, value])),
+  }>("players");
+  if (amount === 0) return 0;
+  for (;;) {
+    const player = await players.findOne({ _id: playerId, active: true });
+    if (!player) return 0;
+    const progress = applyXp(player.profile.level, player.profile.xp, amount);
+    const updated = await players.updateOne(
+      { _id: playerId, active: true, "profile.level": player.profile.level, "profile.xp": player.profile.xp },
+      {
+        $set: {
+          "profile.level": progress.level,
+          "profile.xp": progress.xp,
+          ...Object.fromEntries(Object.entries(getCapsForLevel(progress.level)).map(([key, value]) => [`profile.${key}`, value])),
+        },
+        $inc: { "profile.lottery_tickets": progress.lotteryTickets },
       },
-      $inc: { "profile.lottery_tickets": progress.lotteryTickets },
-    },
-  );
-  if (updated.modifiedCount !== 1) return 0;
-  await recordEconomyMetricsSafely(database, {
-    amount: amount / Math.max(1, getXpChunk(player.profile.level)),
-    currency: "xp",
-    direction: "earned",
-    source,
-  });
-  return amount;
+    );
+    if (updated.modifiedCount !== 1) continue;
+    await recordEconomyMetricsSafely(database, {
+      amount: amount / Math.max(1, getXpChunk(player.profile.level)),
+      currency: "xp",
+      direction: "earned",
+      source,
+    });
+    return amount;
+  }
 }

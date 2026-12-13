@@ -10,6 +10,7 @@ import {
 } from "./daily-event-time.ts";
 import { getForgeryContestSchedule, type ForgeryContestPhase } from "./forgery-contest-schedule.ts";
 import { recordEconomyMetricsSafely } from "./economy-metrics.ts";
+import { getArchiveAcquisitionUpdate } from "./archive-gameplay.ts";
 import { getGameplaySettings, type GameplayConfig } from "./game-settings.ts";
 import {
   generateDailyDrop,
@@ -1091,7 +1092,9 @@ export async function settleForgeryContestIfDue(
               $set: {
                 owner: winner.playerId,
                 status: "event_settlement_pending",
+                archive_discovery_owner: winner.playerId,
                 date_received: now.toISOString(),
+                ...getArchiveAcquisitionUpdate(item),
                 "authenticity.liable": winner.playerId,
                 "authenticity.original_owner": winner.playerId,
                 forgery_contest_settlement_id: state.cycle_id,

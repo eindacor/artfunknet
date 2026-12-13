@@ -521,7 +521,32 @@ The basic gameplay loop is active:
   and supported Donor, Dealer, Collector, Auctioneer, auction, and quest interactions. Effects
   involving repairs or other unported rewards remain stored and configurable
   until those systems are migrated.
-- Featured artwork supports rerolls, level increases, authentication, archival,
+- Archive discoveries credit the original drop recipient only after a revealed
+  thumbnail enters the viewport in Offers or their inventory, and require an
+  identified, genuine, non-Original work. Credit uses the frozen generated
+  modifiers and original art style, never applied styles or later owners.
+  A successful new era may add Vintage to that snapshot. Permanent archives
+  retain only discovered modifier and art-style sets, not item IDs or histories.
+  Recent discovery records hold item attribution and newly unlocked properties
+  for only the latest 20 discoveries per player by default, without time-based
+  expiry. The retention count is editable under Admin Gameplay settings > Archive
+  in both Actual and Debug configurations. Each new discovery removes the oldest
+  records beyond the active limit. Unacknowledged retained records drive the
+  Archive CTA and an archive icon on the responsible thumbnails. The small yellow
+  archive status icon stays visible, with an additional one-shot animation when fewer than ten discoveries
+  are visible. Reduced-motion preferences disable only the animation. Visiting
+  the Archive acknowledges them. Notification failures never undo permanent
+  archive progress.
+- Archive browsing uses 24-entry server-side pages, matching `scaling`'s query,
+  pager, and evenly filled responsive grid. Filters search the whole archive;
+  discovery links and forgery search can open works outside the current page.
+  Search, results, and pagination fill the left column; recent discoveries fill
+  the right with artwork thumbnails, shared variant badges, and UTC timestamps.
+  The columns stack on narrow screens, and discoveries scroll independently.
+- Crate thumbnails appear without staggered entrance delays. Bulk reveals publish
+  their thumbnails together; individually opening a sealed top-tier work retains
+  its reveal dialog.
+- Featured artwork supports rerolls, level increases, authentication,
   and eligible forgery returns. Featured works and works in the permanent
   collection cannot be offered to Collectors, quick sold, donated, submitted to
   a Historian, or auctioned. Buttons, bulk controls, API checks, and atomic
@@ -566,6 +591,13 @@ The basic gameplay loop is active:
   open these accounts from the admin panel, exercise normal player gameplay,
   spawn bronze through platinum NPCs from the test gallery, and return to the
   still-authenticated admin session from the player header.
+  The Archive tab shows a Reset archive button only for test players. It calls
+  `POST /api/play/archive/reset` without a request body to delete the signed-in
+  player's archive progress and discovery logs, and clear seen/pending markers on
+  items originally generated for them, including private auction lots. The API
+  requires normal player authentication, not test-account status. Other players'
+  progress and original item provenance are preserved. The button reloads the
+  page afterward so existing eligible thumbnails can trigger discoveries again.
 - Meeting an Art Donor now generates the original quality-weighted, persistent
   unclaimed artwork offers and opens an accessible dialog with claim, sell, and
   decline actions for each item. Donor offer count, minimum condition, and

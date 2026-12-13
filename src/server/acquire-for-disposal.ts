@@ -5,6 +5,10 @@ import { getUnexpiredItemFilter } from "./item-expiration.ts";
 import { getDisplayedLegendaryEffect, getLegendaryNumberParameter } from "./legendary-attributes.ts";
 import { recordEconomyMetricsSafely } from "./economy-metrics.ts";
 import { checkItemForHallOfFameStatus } from "./hall-of-fame.ts";
+import { getArchiveAcquisitionUpdate } from "./archive-gameplay.ts";
+import { registerCollectedItem } from "./archive-registration.ts";
+import { recordTutorialAction } from "./tutorial.ts";
+import { TutorialElement } from "../shared/tutorial.ts";
 
 type DisposalPlayer = {
   _id: string;
@@ -14,9 +18,11 @@ type DisposalPlayer = {
   profile: { bank_balance: number };
 };
 
-// Only disposal handlers may bypass capacity; ordinary acquisitions still need space.
 export async function acquireForDisposal(database: Db, item: GameItem): Promise<GameItem> {
-  if (item.status !== "for_sale" && item.status !== "unclaimed") return item;
+  if (item.status !== "for_sale" && item.status !== "unclaimed") {
+    await registerCollectedItem(database, item);
+    return item;
+  }
   const purchasing = item.status === "for_sale";
   const [discount, rollCount] = purchasing
     ? await Promise.all([
@@ -46,6 +52,7 @@ export async function acquireForDisposal(database: Db, item: GameItem): Promise<
   if (!player) throw new Error("The artwork could not be collected or purchased. Check your account and bank balance.");
   const setter: Partial<GameItem> = {
     status: "claimed", date_received: now.toISOString(),
+    ...getArchiveAcquisitionUpdate(item),
     ...(rollCount ? { roll_count: Math.floor(getLegendaryNumberParameter(rollCount, "roll_count", -20)) } : {}),
   };
   try {
@@ -64,6 +71,10 @@ export async function acquireForDisposal(database: Db, item: GameItem): Promise<
   }
   const acquired = { ...item, ...setter };
   delete acquired.expires_at;
+  await registerCollectedItem(database, acquired);
+  if (!purchasing) {
+    await recordTutorialAction(database, item.owner, TutorialElement.TUTORIAL_CLAIM_ITEM);
+  }
   await recordEconomyMetricsSafely(database, [
     ...(purchasing ? [{
       amount, currency: "money" as const, direction: "spent" as const, source: "dealer-purchase",

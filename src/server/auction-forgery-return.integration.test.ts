@@ -9,7 +9,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 
 import { returnAuctionForgery } from "./auction-forgery-return.ts";
 import { createAuction, createCollectorResaleAuction } from "./auction-gameplay.ts";
-import { getBulkDisposalPermission, processBulkForgeries } from "./bulk-sale.ts";
+import { creditItemDisposal, getBulkDisposalPermission } from "./bulk-sale.ts";
 import { settleGalleryEarnings } from "./collection-gameplay.ts";
 import {
   DEFAULT_ACTUAL_GAMEPLAY_CONFIG as config,
@@ -22,6 +22,8 @@ import type { PlayerNotification } from "./player-notifications.ts";
 import { setupTestDb } from "./test-utils/db-setup.ts";
 import * as forgeryRules from "./forgery-gameplay.ts";
 import * as itemPermissions from "./item-permissions.ts";
+import * as archiveRegistration from "./archive-registration.ts";
+import { acquireForDisposal } from "./acquire-for-disposal.ts";
 
 const now = new Date("2026-09-04T12:05:00.000Z");
 
@@ -59,7 +61,9 @@ async function itemRoute(action: string, db: Db) {
     "@/server/mongodb": { getDatabase: async () => db },
     "@/server/forgery-gameplay": { ...forgeryRules, rollForgeryDetected: () => true },
     "@/server/item-permissions": itemPermissions,
-    "@/server/bulk-sale": { getBulkDisposalPermission },
+    "@/server/archive-registration": archiveRegistration,
+    "@/server/acquire-for-disposal": { acquireForDisposal },
+    "@/server/bulk-sale": { creditItemDisposal, getBulkDisposalPermission },
     "@/server/economy-metrics": { recordEconomyMetricsSafely: async () => {} },
     "@/server/game-settings": { getGameplaySettings },
     "@/server/item-artwork": { hydrateGameItems: async (_db: Db, items: GameItem[]) => items.map((item) => ({
@@ -69,10 +73,26 @@ async function itemRoute(action: string, db: Db) {
     "@/server/item-expiration": { removeExpiredTransientItems: async () => {} },
     "@/server/community-reaction-cleanup": {},
     "@/server/hall-of-fame": {},
-    "@/server/legendary-attributes": {},
+    "@/server/legendary-attributes": {
+      getDisplayedLegendaryEffect: async () => null,
+      getLegendaryNumberParameter: (_effect: unknown, _key: string, fallback: number) => fallback,
+    },
     "@/server/quest-item-sell": {},
     "@/server/gallery-metadata": { refreshGalleryMetadata: async () => {} },
   };
+  if (action === "sell") {
+    const saleSource = await readFile(new URL("./item-sale.ts", import.meta.url), "utf8");
+    const saleCode = ts.transpileModule(saleSource, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    dependencies["@/server/item-sale"] = runInNewContext(`${saleCode}\nexports`, {
+      exports: {}, console, Date,
+      require: (name: string) => {
+        assert.ok(name in dependencies, `Unexpected sale dependency: ${name}`);
+        return dependencies[name];
+      },
+    });
+  }
   return runInNewContext(`${code}\nexports.POST`, {
     exports: {}, console, Date,
     require: (name: string) => {
@@ -109,7 +129,9 @@ async function adminBalanceRoute(db: Db) {
   }).outputText;
   const dependencies: Record<string, unknown> = {
     "next/server": { NextResponse: { json: (body: unknown, init?: ResponseInit) => Response.json(body, init) } },
-    "@/server/admin-api": { requireAdminApi: async () => ({ ok: true, session: { email: "test-admin" } }) },
+    "@/server/admin-api": {
+      requireLocalTestAccountApi: async () => ({ ok: true, session: { email: "test-admin" } }),
+    },
     "@/server/mongodb": { getDatabase: async () => db },
   };
   return runInNewContext(`${code}\nexports.PATCH`, {
@@ -334,33 +356,6 @@ test("auction forgery returns settle once, compensate failures, and preserve pro
     assert.equal((await authenticate(new Request("http://localhost"), context)).status, 409);
     assert.equal((await collection("players").findOne({ _id: "buyer" }))?.profile.bank_balance, 800);
   });
-
-  for (const context of ["sell", "donate"] as const) {
-    await t.test(`bulk ${context} notifies for unknown and destroyed known forgeries, not genuine works`, async (t) => {
-      const db = client.db(`detection-bulk-${context}`);
-      const unknown = forgery();
-      unknown.status = "unclaimed";
-      unknown.authenticity.identified = false;
-      const known = { ...forgery(), _id: "known", status: "unclaimed" as const };
-      const genuine = { ...forgery(), _id: "genuine", status: "unclaimed" as const, authenticity: {
-        ...forgery().authenticity, forgery: false,
-      } };
-      await seed(db, unknown);
-      await db.collection<GameItem>("items").insertMany([known, genuine]);
-      const items = [unknown, known, genuine];
-      const hydrated = items.map((item) => ({
-        ...item, artwork: { rarity: "common", title: item._id },
-      })) as HydratedGameItem[];
-      t.mock.method(Math, "random", () => 0);
-      const result = await processBulkForgeries(db, "buyer", items, hydrated, context);
-      assert.deepEqual(result.validItems.map((item) => item._id), ["genuine"]);
-      const notifications = await db.collection<PlayerNotification>("player_notifications").find({ user_id: "buyer" }).toArray();
-      assert.equal(notifications.length, 2);
-      assert.ok(notifications.every((notice) => notice.kind === "warning" && !notice.read));
-      assert.ok(notifications.some((notice) => /^known:/.test(notice.message) && /destroyed/.test(notice.message)));
-      assert.ok(notifications.some((notice) => /^forgery:/.test(notice.message) && /returned to your inventory/.test(notice.message)));
-    });
-  }
 
   await t.test("gallery detection notifies the owner once when a forgery is taken off display", async (t) => {
     const db = client.db("detection-gallery");

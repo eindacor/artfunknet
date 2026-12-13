@@ -9,6 +9,7 @@ import ts from "typescript";
 import * as settingsCore from "./game-settings.ts";
 import * as rarityValues from "./rarity-values.ts";
 import * as itemDropChance from "./item-drop-chance.ts";
+import * as archiveDiscoveries from "./archive-discoveries.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -36,7 +37,15 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   for (const config of [previous.actual, previous.debug]) {
     assert.equal(config.galleryCameraHeightCm, 158);
     assert.equal(config.galleryArtworkCenterHeightCm, 140);
+    assert.equal(config.archiveDiscoveryLimit, 20);
   }
+  await database.collection<archiveDiscoveries.ArchiveDiscovery>("archive_discoveries").insertMany(
+    ["player", "inactive-player"].flatMap(owner => Array.from({ length: 4 }, (_, i) => ({
+      _id: `${owner}-${i}`, owner, artwork_id: "art", source_item_id: `${owner}-item-${i}`,
+      title: "Work", rarity: "common" as const, modifiers: ["standard" as const], art_style: null,
+      discovered_at: new Date(0).toISOString(), sequence: i + 1, acknowledged: false,
+    }))),
+  );
 
   const code = ts.transpileModule(await readFile(
     new URL("../app/api/admin/gameplay-settings/route.ts", import.meta.url), "utf8",
@@ -49,6 +58,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
       "@/server/mongodb": { getDatabase: async () => database },
       "@/server/rarity-values": rarityValues,
       "@/server/item-drop-chance": itemDropChance,
+      "@/server/archive-discoveries": archiveDiscoveries,
     };
     return runInNewContext(`${code}\nexports`, {
       exports: {}, Date,
@@ -64,6 +74,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
     actual: {
       ...settingsCore.DEFAULT_ACTUAL_GAMEPLAY_CONFIG, galleryOverviewDistanceCm: 1250, galleryVisitorScale: 0.55,
       galleryCameraHeightCm: 175, galleryArtworkCenterHeightCm: 160,
+      archiveDiscoveryLimit: 3,
       offerRevealThresholds: { level1: 0.0000001234567890123, level2: 0.0000000001234567890123, level3: 0.0000000000001234567890123 },
       foilProbability: 0.000000001234567890123,
       crateValueScalar: 1.1234567890123,
@@ -72,6 +83,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
     debug: {
       ...settingsCore.DEFAULT_DEBUG_GAMEPLAY_CONFIG, galleryOverviewDistanceCm: 450, galleryVisitorScale: 1.35,
       galleryCameraHeightCm: 185, galleryArtworkCenterHeightCm: 170,
+      archiveDiscoveryLimit: 2,
     },
     rarityValues: ranges,
   };
@@ -91,6 +103,12 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   assert.equal(gameplay.configs.actual.gallery_artwork_center_height_cm, 160);
   assert.equal(gameplay.configs.debug.gallery_camera_height_cm, 185);
   assert.equal(gameplay.configs.debug.gallery_artwork_center_height_cm, 170);
+  assert.equal(gameplay.configs.actual.archive_discovery_limit, 3);
+  assert.equal(gameplay.configs.debug.archive_discovery_limit, 2);
+  for (const owner of ["player", "inactive-player"]) {
+    assert.equal(await database.collection("archive_discoveries").countDocuments({ owner }), 3,
+      "saving a smaller active limit immediately trims every player's records");
+  }
   const savedActual = (await (await loadRoute().GET()).json()).active;
   assert.deepEqual(savedActual.offerRevealThresholds, body.actual.offerRevealThresholds);
   assert.equal(savedActual.foilProbability, body.actual.foilProbability);
@@ -98,6 +116,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   assert.equal(savedActual.mintValueMultiplier, body.actual.mintValueMultiplier);
   assert.equal(savedActual.galleryCameraHeightCm, 175);
   assert.equal(savedActual.galleryArtworkCenterHeightCm, 160);
+  assert.equal(savedActual.archiveDiscoveryLimit, 3);
   assert.equal((await (await loadRoute().GET()).json()).active.galleryOverviewDistanceCm, 1250);
   assert.equal((await (await loadRoute().GET()).json()).active.galleryVisitorScale, 0.55);
   body.debugEnabled = true;
@@ -107,6 +126,15 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   const savedDebug = (await (await loadRoute().GET()).json()).active;
   assert.equal(savedDebug.galleryCameraHeightCm, 185);
   assert.equal(savedDebug.galleryArtworkCenterHeightCm, 170);
+  assert.equal(savedDebug.archiveDiscoveryLimit, 2);
+  for (const owner of ["player", "inactive-player"]) {
+    assert.equal(await database.collection("archive_discoveries").countDocuments({ owner }), 2,
+      "enabling Debug applies its independent retention limit");
+  }
+  body.actual.archiveDiscoveryLimit = 0;
+  assert.equal((await save()).status, 400);
+  assert.equal((await settingsCore.getGameplaySettings(database)).actual.archiveDiscoveryLimit, 3);
+  body.actual.archiveDiscoveryLimit = 3;
   for (const key of ["galleryCameraHeightCm", "galleryArtworkCenterHeightCm"] as const) {
     const height = body.actual[key];
     body.actual[key] = 0;
@@ -130,6 +158,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
       "gameplay.configs.actual.gallery_visitor_scale": "",
       "gameplay.configs.actual.gallery_camera_height_cm": "",
       "gameplay.configs.actual.gallery_artwork_center_height_cm": "",
+      "gameplay.configs.actual.archive_discovery_limit": "",
     },
     $set: { "gameplay.debug_enabled": false },
   });
@@ -138,12 +167,14 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   const withoutHeights = await settingsCore.getGameplaySettings(database);
   assert.equal(withoutHeights.active.galleryCameraHeightCm, 158);
   assert.equal(withoutHeights.active.galleryArtworkCenterHeightCm, 140);
+  assert.equal(withoutHeights.active.archiveDiscoveryLimit, 20);
   await metadata.updateOne({ _id: "gameplay-settings" }, {
     $set: {
       "gameplay.configs.actual.gallery_overview_distance_cm": -20,
       "gameplay.configs.actual.gallery_visitor_scale": "oversized",
       "gameplay.configs.actual.gallery_camera_height_cm": "175",
       "gameplay.configs.actual.gallery_artwork_center_height_cm": -1,
+      "gameplay.configs.actual.archive_discovery_limit": "3",
     },
   });
   assert.equal((await settingsCore.getGameplaySettings(database)).active.galleryOverviewDistanceCm, 600);
@@ -151,6 +182,7 @@ test("admin gameplay settings persist independent Actual and Debug values and lo
   const invalidHeights = await settingsCore.getGameplaySettings(database);
   assert.equal(invalidHeights.active.galleryCameraHeightCm, 158);
   assert.equal(invalidHeights.active.galleryArtworkCenterHeightCm, 140);
+  assert.equal(invalidHeights.active.archiveDiscoveryLimit, 20);
   await metadata.replaceOne({ _id: "gameplay-settings" }, {
     _id: "gameplay-settings", gameplay: { daily_drop_count: 12, gallery_visitor_scale: 1.2, gallery_zoom_distance_cm: 875 },
   });

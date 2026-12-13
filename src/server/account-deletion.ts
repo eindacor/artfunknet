@@ -65,7 +65,8 @@ function playerRedactor(player: StoredDocument) {
     const result: Record<string, unknown> = {};
     for (const [field, entry] of Object.entries(object)) {
       if (field.includes(player._id)) continue;
-      if (field === "artwork" || field === "_id") result[field] = entry;
+      if (field === "archive_discovery_owner" && entry === player._id) result[field] = null;
+      else if (field === "artwork" || field === "_id") result[field] = entry;
       else if (field === "commission" && (entry as { player_id?: string } | null)?.player_id === player._id) {
         result[field] = null;
       } else if (field === "pending_winner_notification" &&
@@ -74,6 +75,10 @@ function playerRedactor(player: StoredDocument) {
       } else {
         result[field] = redact(entry, field);
       }
+    }
+    if (object.archive_discovery_owner === player._id) {
+      delete result.archive_seen_at;
+      delete result.archive_registration_pending;
     }
     if (object.liable === player._id) {
       result.liable = "";
@@ -102,7 +107,7 @@ function playerRedactor(player: StoredDocument) {
 // Catalogs and operational backups are not player-owned game records.
 const SHARED_PLAYER_COLLECTIONS = [
   "items", "players", "galleries", "npcs", "quests", "auctions", "metadata",
-  "player_artwork_archives", "player_notifications", "playthrough_snapshots",
+  "player_artwork_archives", "archive_discoveries", "player_notifications", "playthrough_snapshots",
   "hall_of_fame", "hall_of_fame_submissions", "community_reactions",
   "gallery_chat_messages", "daily_event_claims", "artwork_effect_settlements",
   "raffle_entries", "forgery_contest_entries", "forgery_contest_votes",
@@ -185,7 +190,7 @@ export async function deletePlayerAccount(
 
     const ownedCollections = [
       ["galleries", "owner_id"], ["npcs", "owner_id"], ["quests", "owner_id"],
-      ["player_artwork_archives", "owner"], ["player_notifications", "user_id"],
+      ["player_artwork_archives", "owner"], ["archive_discoveries", "owner"], ["player_notifications", "user_id"],
       ["playthrough_snapshots", "player_id"], ["daily_event_claims", "player_id"],
       ["artwork_effect_settlements", "player_id"], ["raffle_entries", "player_id"],
       ["forgery_contest_entries", "player_id"], ["hall_of_fame_submissions", "player_id"],

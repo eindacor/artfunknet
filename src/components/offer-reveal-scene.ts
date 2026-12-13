@@ -280,7 +280,7 @@ export function mountOfferRevealScene(
     const travel = progress.camera;
     camera.position.set(0, layout.cameraHeight,
       THREE.MathUtils.lerp(startZ, finalZ, travel) + progress.pullback * Math.max(toGalleryUnits(0.8), Math.min(toGalleryUnits(2.5), finalZ * 0.24)));
-    camera.lookAt(0, layout.cameraHeight, artworkZ);
+    camera.lookAt(painting.x, painting.y, artworkZ);
     lights.forEach((light, index) => {
       const illumination = index === 0 ? progress.artwork : progress.lights[layout.lightStages[index]];
       light.intensity = illumination * light.position.distanceTo(light.target.position) ** 2 * (2.5 + brightness);

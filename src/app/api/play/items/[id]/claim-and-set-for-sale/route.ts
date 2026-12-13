@@ -12,6 +12,8 @@ import { requirePlayerApi } from "@/server/player-api";
 import { recordTutorialAction } from "@/server/tutorial";
 import { TutorialElement } from "@/shared/tutorial";
 import { getItemDisposalFilter, getItemDisposalPermission } from "@/server/item-permissions";
+import { getArchiveAcquisitionUpdate } from "@/server/archive-gameplay";
+import { registerCollectedItem } from "@/server/archive-registration";
 
 type Player = {
   _id: string;
@@ -54,7 +56,7 @@ export async function POST(
     return NextResponse.json({ error: "Player was not found." }, { status: 404 });
   }
 
-  const item = await database.collection<ItemRecord>("items").findOne({
+  const item = await database.collection<GameItem>("items").findOne({
     _id: id,
     owner: player._id,
     status: { $in: ["unclaimed", "won"] },
@@ -119,6 +121,7 @@ export async function POST(
       $set: {
         status: "claimed",
         date_received: now.toISOString(),
+        ...getArchiveAcquisitionUpdate(item),
       },
       $unset: { expires_at: "" },
       $addToSet: { tags: "for sale" }
@@ -144,6 +147,7 @@ export async function POST(
     .collection<GameItem>("items")
     .findOne({ _id: id });
   if (claimedItem) {
+    await registerCollectedItem(database, claimedItem);
     await checkItemForHallOfFameStatus(database, claimedItem, player).catch(
       (error) => {
         console.error(

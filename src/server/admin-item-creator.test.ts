@@ -132,6 +132,21 @@ test("admin-created items accept negative roll counts", () => {
   assert.equal(item.roll_count, -25);
 });
 
+test("admin player grants freeze discovery properties without registering unseen works or system previews", () => {
+  for (const discoveryPlayerId of ["player", null]) {
+    const item = buildAdminCreatedItem({
+      artwork, attributes, customization, lootData, mintValueMultiplier: 2,
+      owner: discoveryPlayerId ?? "system:raffle", discoveryPlayerId,
+    });
+    assert.equal(item.archive_discovery_owner, discoveryPlayerId);
+    assert.equal(item.archive_seen_at, undefined);
+    assert.deepEqual(item.archive_acquisition, discoveryPlayerId ? {
+      modifiers: ["standard", "mint", "foil", "unlocked", "vintage"],
+      art_style: "legacy",
+    } : undefined);
+  }
+});
+
 test("Original admin previews use zero without allocating a genuine sequence", () => {
   const item = buildAdminCreatedItem({
     artwork,

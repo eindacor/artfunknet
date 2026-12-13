@@ -13,6 +13,7 @@ import ts from "typescript";
 
 import * as authorization from "./authorization.ts";
 import * as identities from "./oauth-identity.ts";
+import * as localDevelopment from "./local-development.ts";
 import * as playerAccount from "./player-account.ts";
 import { getOAuthMessage, OAUTH_PROVIDERS, type OAuthProvider } from "./oauth-providers.ts";
 import * as steamOpenId from "./steam-openid.ts";
@@ -62,6 +63,7 @@ test("OAuth routes authenticate fresh identities and bind explicit sync to the c
     .split("; ").find((entry) => entry.startsWith(`${name}=`))?.slice(name.length + 1);
   const session = await load<typeof import("./session.ts")>("./session.ts", {
     "server-only": {}, jose, "./authorization.ts": authorization,
+    "./local-development.ts": localDevelopment,
     "./mongodb.ts": { getDatabase: async () => db },
     "next/headers": {
       cookies: async () => ({ get: (name: string) => cookie(name) ? { value: cookie(name) } : undefined }),

@@ -136,10 +136,10 @@ export async function POST(
       : { card_renderer: item.card_renderer };
   const itemUpdate: UpdateFilter<GameItem> = removingStyle
     ? {
-        $set: mintUpdate,
+        $set: { ...mintUpdate, original_style: false },
         $unset: { card_renderer: "" as const },
       }
-    : { $set: { ...mintUpdate, card_renderer: cosmetic!.id } };
+    : { $set: { ...mintUpdate, card_renderer: cosmetic!.id, original_style: false } };
   const result = await database.collection<GameItem>("items").findOneAndUpdate(
     {
       _id: item._id,

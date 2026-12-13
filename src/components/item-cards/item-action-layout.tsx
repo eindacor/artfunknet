@@ -89,8 +89,7 @@ const ACTION_GUIDE = [
   ["fa-heart", "Permanent collection", "Protect a work from disposal, or remove that protection."],
   ["fa-binoculars", "Art Collectors", "Offer the work to Art Collectors, or withdraw it."],
   ["fa-gavel", "Auction", "List a work for auction or bid on an offered auction."],
-  ["fa-usd", "Sell", "Sell the item immediately for money."],
-  ["fa-archive", "Archive", "Permanently consume the item to add it to your archive."],
+  ["fa-usd", "Sell / resell", "Sell the work immediately."],
   ["fa-share-square", "Donate", "Give up the item in exchange for Karma."],
   ["fa-museum", "Historian", "Submit the item toward a matching Historian quest."],
   ["fa-plus", "Collect", "Add the offered work to your collection."],
@@ -184,9 +183,6 @@ function ItemActionHelp() {
             </li>
           ))}
         </ul>
-        {actions.some(([icon]) => icon === "fa-plus" || icon === "fa-shopping-cart") ? (
-          <p>Offer actions may purchase or collect the work first.</p>
-        ) : null}
       </div>
     </div>
   );

@@ -176,7 +176,9 @@ export async function POST(
     mint_value_multiplier: mint ? settings.active.mintValueMultiplier : 1,
     attributes: itemAttributes,
     ...(selection.artStyle === "museum" ? {} : { card_renderer: selection.artStyle }),
+    original_style: true,
     owner: player._id,
+    archive_discovery_owner: null,
     transaction_history: [{
       type: "generation" as const,
       from_owner: null,

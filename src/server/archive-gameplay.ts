@@ -1,8 +1,5 @@
-import {
-  ARTWORK_RARITIES,
-  type ArtworkRarity,
-  type GameItem,
-} from "./gameplay.ts";
+import type { ArtworkRarity, GameItem } from "./gameplay.ts";
+import type { ArchiveDiscovery } from "./archive-discoveries.ts";
 
 export const ARCHIVE_CATEGORIES = [
   "standard",
@@ -26,8 +23,6 @@ export type ArchiveFilterMode = "any" | "only" | "exclude";
 export const ARCHIVE_SORTS = [
   "newest",
   "oldest",
-  "value-high",
-  "value-low",
   "title",
   "title-desc",
   "artist",
@@ -36,8 +31,6 @@ export const ARCHIVE_SORTS = [
   "rarity-low",
   "progress-high",
   "progress-low",
-  "count-high",
-  "count-low",
   "artwork-newest",
   "artwork-oldest",
 ] as const;
@@ -52,50 +45,26 @@ export type ArchiveBrowseFilters = {
   sort: ArchiveSort;
 };
 
-export type ArchiveBrowseEntry = {
-  archive: {
-    _id: string;
-    modifiers: readonly ArchiveCategory[];
-    artStyles: readonly string[];
-    combined_value: number;
-    archived_count: number;
-    updated_at: string;
-    artwork: {
-      title: string;
-      artist: string;
-      rarity: ArtworkRarity;
-      date: string | number;
-    };
-  };
-  progress: {
-    archived: number;
-    total: number;
-  };
-  complete: boolean;
-};
-
 type ArchiveProperties = Pick<
   GameItem,
   "mint" | "foil" | "unlocked" | "seasonal" | "lottery" | "vintage"
 >;
 
-export type ArchiveEntry = {
-  source_item_id: string;
+export type ArchiveAcquisition = {
   modifiers: ArchiveCategory[];
   art_style: string;
-  value: number;
-  archived_at: string;
 };
 
 export type PlayerArtworkArchive = {
   _id: string;
   owner: string;
   artwork_id: string;
-  entries: ArchiveEntry[];
-  combined_value: number;
-  archived_count: number;
+  modifiers: ArchiveCategory[];
+  art_styles: string[];
   created_at: string;
   updated_at: string;
+  pending_discovery?: ArchiveDiscovery;
+  archive_count_pending?: boolean;
 };
 
 export function getArchivePropertyOptions(
@@ -166,79 +135,66 @@ export function getArchiveCategories(
 }
 
 export function getArchiveArtStyle(
-  item: Pick<GameItem, "card_renderer">,
+  item: Pick<GameItem, "card_renderer"> & Partial<Pick<GameItem, "original_style" | "mint">>,
 ): string {
-  return item.card_renderer ?? "museum";
+  return (item.original_style ?? item.mint === true)
+    ? item.card_renderer ?? "museum"
+    : "museum";
 }
 
-export function createArchiveEntry(
+export function createArchiveAcquisition(
   item: Pick<
     GameItem,
-    | "_id"
     | "card_renderer"
+    | "original_style"
     | "foil"
     | "lottery"
     | "mint"
     | "seasonal"
     | "unlocked"
     | "vintage"
-  > & { values: Pick<GameItem["values"], "actual"> },
-  archivedAt: string,
-): ArchiveEntry {
+  >,
+): ArchiveAcquisition {
   return {
-    source_item_id: item._id,
     modifiers: getArchiveCategories(item),
     art_style: getArchiveArtStyle(item),
-    value: item.values.actual,
-    archived_at: archivedAt,
+  };
+}
+
+export function getArchiveAcquisitionUpdate(
+  item: Parameters<typeof createArchiveAcquisition>[0] & Partial<Pick<GameItem, "archive_acquisition" | "archive_registration_pending">>,
+): Pick<GameItem, "original_style" | "archive_acquisition" | "archive_registration_pending"> {
+  const acquisition = item.archive_acquisition ?? createArchiveAcquisition(item);
+  return {
+    original_style: item.original_style ?? item.mint === true,
+    archive_acquisition: { modifiers: acquisition.modifiers, art_style: acquisition.art_style },
+    archive_registration_pending: item.archive_acquisition ? item.archive_registration_pending ?? true : true,
+  };
+}
+
+export function getVintageArchiveUpdate(
+  item: Parameters<typeof createArchiveAcquisition>[0] & Pick<GameItem, "archive_acquisition">,
+): Pick<GameItem, "archive_acquisition" | "archive_registration_pending"> {
+  const entry = item.archive_acquisition ?? createArchiveAcquisition(item);
+  return {
+    archive_acquisition: {
+      modifiers: ARCHIVE_CATEGORIES.filter((category) => category === "vintage" || entry.modifiers.includes(category)),
+      art_style: entry.art_style,
+    },
+    archive_registration_pending: true,
   };
 }
 
 export function getArchiveRecordModifiers(
-  archive: Pick<PlayerArtworkArchive, "entries">,
+  archive: Pick<PlayerArtworkArchive, "modifiers">,
 ): ArchiveCategory[] {
-  const modifiers = new Set(
-    archive.entries.flatMap((entry) => entry.modifiers),
-  );
-  if (archive.entries.length > 0) modifiers.add("standard");
-  return ARCHIVE_CATEGORIES.filter((category) => modifiers.has(category));
+  return ARCHIVE_CATEGORIES.filter((category) => archive.modifiers.includes(category));
 }
 
 export function getArchiveRecordArtStyles(
-  archive: Pick<PlayerArtworkArchive, "entries">,
+  archive: Pick<PlayerArtworkArchive, "art_styles">,
 ): string[] {
-  return [
-    ...new Set(
-      archive.entries
-        .map((entry) => entry.art_style)
-        .filter((style) => style !== "museum"),
-    ),
-  ];
-}
-
-export function getUnarchivedArchiveData(
-  item: ArchiveProperties & Pick<GameItem, "card_renderer">,
-  archivedModifiers: readonly ArchiveCategory[] = [],
-  archivedArtStyles: readonly string[] = [],
-): {
-  modifiers: ArchiveCategory[];
-  artStyles: string[];
-} {
-  const modifierSet = new Set(archivedModifiers);
-  if (archivedModifiers.length > 0 || archivedArtStyles.length > 0) {
-    modifierSet.add("standard");
-  }
-  const artStyleSet = new Set(archivedArtStyles);
-  const artStyle = getArchiveArtStyle(item);
-  return {
-    modifiers: getArchiveCategories(item).filter(
-      (category) => !modifierSet.has(category),
-    ),
-    artStyles:
-      artStyle !== "museum" && !artStyleSet.has(artStyle)
-        ? [artStyle]
-        : [],
-  };
+  return [...new Set(archive.art_styles.filter((style) => style !== "museum"))];
 }
 
 export function getDefaultArchiveBrowseFilters(): ArchiveBrowseFilters {
@@ -252,153 +208,4 @@ export function getDefaultArchiveBrowseFilters(): ArchiveBrowseFilters {
     ) as Record<ArchiveFilterCategory, ArchiveFilterMode>,
     sort: "newest",
   };
-}
-
-export function filterAndSortArchiveEntries<T extends ArchiveBrowseEntry>(
-  entries: readonly T[],
-  filters: ArchiveBrowseFilters,
-): T[] {
-  const search = filters.search.trim().toLocaleLowerCase();
-  return entries
-    .filter(({ archive, complete }) => {
-      if (
-        search &&
-        !archive.artwork.title.toLocaleLowerCase().includes(search) &&
-        !archive.artwork.artist.toLocaleLowerCase().includes(search)
-      ) {
-        return false;
-      }
-      if (
-        filters.rarity !== "all" &&
-        archive.artwork.rarity !== filters.rarity
-      ) {
-        return false;
-      }
-      if (
-        filters.completion !== "all" &&
-        (filters.completion === "complete") !== complete
-      ) {
-        return false;
-      }
-      if (
-        filters.artStyle &&
-        !archive.artStyles.includes(filters.artStyle)
-      ) {
-        return false;
-      }
-      return ARCHIVE_FILTER_CATEGORIES.every((category) => {
-        const hasCategory = archive.modifiers.includes(category);
-        const mode = filters.variants[category];
-        return (
-          mode === "any" ||
-          (mode === "only" && hasCategory) ||
-          (mode === "exclude" && !hasCategory)
-        );
-      });
-    })
-    .sort(getArchiveBrowseComparator(filters.sort));
-}
-
-function getArchiveBrowseComparator<T extends ArchiveBrowseEntry>(
-  sort: ArchiveSort,
-): (left: T, right: T) => number {
-  return (left, right) => {
-    let comparison = 0;
-    switch (sort) {
-      case "oldest":
-        comparison =
-          Date.parse(left.archive.updated_at) -
-          Date.parse(right.archive.updated_at);
-        break;
-      case "value-high":
-        comparison =
-          right.archive.combined_value - left.archive.combined_value;
-        break;
-      case "value-low":
-        comparison =
-          left.archive.combined_value - right.archive.combined_value;
-        break;
-      case "title":
-        comparison = compareArchiveText(
-          left.archive.artwork.title,
-          right.archive.artwork.title,
-        );
-        break;
-      case "title-desc":
-        comparison = compareArchiveText(
-          right.archive.artwork.title,
-          left.archive.artwork.title,
-        );
-        break;
-      case "artist":
-        comparison = compareArchiveText(
-          left.archive.artwork.artist,
-          right.archive.artwork.artist,
-        );
-        break;
-      case "artist-desc":
-        comparison = compareArchiveText(
-          right.archive.artwork.artist,
-          left.archive.artwork.artist,
-        );
-        break;
-      case "rarity":
-        comparison =
-          ARTWORK_RARITIES.indexOf(right.archive.artwork.rarity) -
-          ARTWORK_RARITIES.indexOf(left.archive.artwork.rarity);
-        break;
-      case "rarity-low":
-        comparison =
-          ARTWORK_RARITIES.indexOf(left.archive.artwork.rarity) -
-          ARTWORK_RARITIES.indexOf(right.archive.artwork.rarity);
-        break;
-      case "progress-high":
-        comparison =
-          getArchiveProgressRatio(right) - getArchiveProgressRatio(left);
-        break;
-      case "progress-low":
-        comparison =
-          getArchiveProgressRatio(left) - getArchiveProgressRatio(right);
-        break;
-      case "count-high":
-        comparison =
-          right.archive.archived_count - left.archive.archived_count;
-        break;
-      case "count-low":
-        comparison =
-          left.archive.archived_count - right.archive.archived_count;
-        break;
-      case "artwork-newest":
-        comparison =
-          Number(right.archive.artwork.date) -
-          Number(left.archive.artwork.date);
-        break;
-      case "artwork-oldest":
-        comparison =
-          Number(left.archive.artwork.date) -
-          Number(right.archive.artwork.date);
-        break;
-      case "newest":
-        comparison =
-          Date.parse(right.archive.updated_at) -
-          Date.parse(left.archive.updated_at);
-        break;
-    }
-    return (
-      comparison ||
-      Date.parse(right.archive.updated_at) -
-        Date.parse(left.archive.updated_at) ||
-      left.archive._id.localeCompare(right.archive._id)
-    );
-  };
-}
-
-function getArchiveProgressRatio(entry: ArchiveBrowseEntry): number {
-  return entry.progress.total > 0
-    ? entry.progress.archived / entry.progress.total
-    : 0;
-}
-
-function compareArchiveText(left: string, right: string): number {
-  return left.localeCompare(right, undefined, { sensitivity: "base" });
 }

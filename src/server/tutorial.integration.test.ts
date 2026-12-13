@@ -10,6 +10,8 @@ import { TutorialElement as Step, TUTORIAL_ORDER, getPlayerTutorial, mergeTutori
 import { createPlayerAccountRecord } from "./player-account.ts";
 import * as tutorial from "./tutorial.ts";
 import * as dailyCrate from "./daily-crate.ts";
+import * as archiveGameplay from "./archive-gameplay.ts";
+import * as archiveRegistration from "./archive-registration.ts";
 import { getNpcDisplayName } from "./npc-gameplay.ts";
 
 type Route = (request: Request, context?: { params: Promise<{ id: string }> }) => Promise<Response>;
@@ -30,6 +32,8 @@ async function loadRoute(db: Db, path: string, extra: Record<string, unknown> = 
     "@/server/player-api": { requirePlayerApi: async () => ({ ok: true, session: { playerId: "player" } }) },
     "@/server/mongodb": { getDatabase: async () => db },
     "@/server/tutorial": tutorial, "@/shared/tutorial": elements,
+    "@/server/archive-gameplay": archiveGameplay,
+    "@/server/archive-registration": archiveRegistration,
     "@/server/economy-metrics": { recordEconomyMetricsSafely: async () => {} },
     "@/server/hall-of-fame": { checkItemForHallOfFameStatus: async () => {} },
     "@/server/item-expiration": { removeExpiredTransientItems: async () => {}, getUnexpiredItemFilter: () => ({}),
@@ -295,7 +299,8 @@ test("ordered walkthrough persistence and action guards", async t => {
     assert.equal((await claim(request(), context)).status, 409);
     assert.equal(getPlayerTutorial((await players.findOne({ _id: "player" }))!).step, Step.TUTORIAL_CLAIM_ITEM);
     await db.collection<{ _id: string }>("items").insertOne({
-      _id: "offer", owner: "player", status: "unclaimed", values: { actual: 100 },
+      _id: "offer", artwork_id: "art", owner: "player", status: "unclaimed", values: { actual: 100 },
+      original_style: true, authenticity: { identified: true, forgery: false },
     });
     assert.equal((await (await claim(request(), context)).json()).tutorial.step, Step.TUTORIAL_DAILY_CRATE);
     await players.updateOne({ _id: "player" }, { $set: { "profile.daily_crate.time_zone": "UTC" } });

@@ -141,7 +141,7 @@ test("restarting the walkthrough posts once and refreshes the player route only 
 test("the responsive dashboard retains all destinations, counts, and accessible progress values", () => {
   for (const isMaxLevel of [false, true]) {
     const html = renderToStaticMarkup(createElement(PlayerDashboardToolbar, {
-      archiveCount: 123, level: 50, isMaxLevel, offerCount: 9, questCount: 2,
+      level: 50, isMaxLevel, offerCount: 9, questCount: 2,
       section: "loot", socialBattery: 0, xp: 240, xpGoal: 1000, onSelect: () => {},
     }));
     assert.match(html, /aria-expanded="false" aria-label="Offers menu"/);
@@ -150,7 +150,8 @@ test("the responsive dashboard retains all destinations, counts, and accessible 
     }
     assert.match(html, /aria-current="page" class="current"/);
     assert.match(html, /> \(9\)<\/button>/);
-    assert.match(html, /> \(123\)<\/button>/);
+    assert.match(html, /> \(2\)<\/button>/);
+    assert.match(html, /<span>Archive<\/span><\/button>/);
     assert.match(html, /aria-valuemax="1000" aria-valuemin="0" aria-valuenow="240" role="progressbar"/);
     assert.match(html, /aria-valuenow="0" class="social-battery-meter" role="progressbar"/);
     assert.equal(html.includes("Next lottery ticket"), isMaxLevel);
@@ -165,7 +166,7 @@ test("compact progress figures abbreviate large totals without changing exact va
     { xp: 999950, xpGoal: 2000000, socialBattery: 6000, compactXp: "1m/2m", compactBattery: "6k/6k" },
   ]) {
     const html = renderToStaticMarkup(createElement(PlayerDashboardToolbar, {
-      archiveCount: 0, level: 25, isMaxLevel: false, offerCount: 0, questCount: 0,
+      level: 25, isMaxLevel: false, offerCount: 0, questCount: 0,
       section: "collection", xp, xpGoal, socialBattery, onSelect: () => {},
     }));
     assert.deepEqual([...html.matchAll(/<span class="dashboard-resource-value-compact">([^<]+)<\/span>/g)]
@@ -185,7 +186,7 @@ test("daily event CTAs appear on their tab and the collapsed mobile menu, and di
   ];
   for (const callsToAction of [[], actions.slice(0, 1), actions]) {
     const html = renderToStaticMarkup(createElement(PlayerDashboardToolbar, {
-      archiveCount: 0, level: 1, isMaxLevel: false, offerCount: 0, questCount: 0,
+      level: 1, isMaxLevel: false, offerCount: 0, questCount: 0,
       section: "collection", socialBattery: 0, xp: 0, xpGoal: 1000, onSelect: () => {},
       dailyEventCallsToAction: callsToAction,
     }));

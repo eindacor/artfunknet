@@ -23,10 +23,10 @@ const TABS = [
 export type DashboardTabId = typeof TABS[number]["id"];
 
 export default function PlayerDashboardToolbar({
-  archiveCount, level, isMaxLevel, offerCount, onSelect, questCount,
-  section, socialBattery, xp, xpGoal, dailyEventCallsToAction = [],
+  level, isMaxLevel, offerCount, onSelect, questCount,
+  section, socialBattery, xp, xpGoal, dailyEventCallsToAction = [], archiveDiscoveriesUnread = false,
 }: {
-  archiveCount: number;
+  archiveDiscoveriesUnread?: boolean;
   dailyEventCallsToAction?: DailyEventCallToAction[];
   level: number;
   isMaxLevel: boolean;
@@ -88,18 +88,27 @@ export default function PlayerDashboardToolbar({
           </div>
         </div>
       </section>
-      <ResponsiveMenu className="dashboard-navigation" label={current.label} notification={eventAttention}>
+      <ResponsiveMenu className="dashboard-navigation" label={current.label} notification={
+        archiveDiscoveriesUnread
+          ? {
+              count: (eventAttention?.count ?? 0) + 1,
+              label: [eventAttention?.label, "Archive: new variants discovered"].filter(Boolean).join("; "),
+            }
+          : eventAttention
+      }>
         <nav className="dashboard-tabs" aria-label="Player dashboard">
           {TABS.map(tab => {
-            const count = tab.id === "loot" ? offerCount : tab.id === "archive" ? archiveCount : tab.id === "quests" ? questCount : 0;
+            const count = tab.id === "loot" ? offerCount : tab.id === "quests" ? questCount : 0;
             return (
               <button aria-current={section === tab.id ? "page" : undefined}
-                aria-label={tab.id === "daily" ? eventAttention?.label : undefined}
+                aria-label={tab.id === "daily" ? eventAttention?.label
+                  : tab.id === "archive" && archiveDiscoveriesUnread ? "Archive: new variants discovered" : undefined}
                 className={section === tab.id ? "current" : ""}
                 data-tutorial-navigation={tab.id}
                 data-tutorial-element={tab.id === "loot" ? TutorialElement.TUTORIAL_SEE_OFFERS : undefined}
                 key={tab.id}
-                title={tab.id === "daily" ? eventAttention?.label : undefined}
+                title={tab.id === "daily" ? eventAttention?.label
+                  : tab.id === "archive" && archiveDiscoveriesUnread ? "New variants discovered" : undefined}
                 onClick={() => onSelect(tab.id)} type="button">
                 <i aria-hidden="true" className={`fa ${tab.icon}`} />
                 <span>{tab.label}</span>
@@ -108,6 +117,9 @@ export default function PlayerDashboardToolbar({
                   <span aria-hidden="true" className="navigation-attention-badge">
                     {eventAttention.count}
                   </span>
+                ) : null}
+                {tab.id === "archive" && archiveDiscoveriesUnread ? (
+                  <span aria-hidden="true" className="navigation-attention-badge">!</span>
                 ) : null}
               </button>
             );

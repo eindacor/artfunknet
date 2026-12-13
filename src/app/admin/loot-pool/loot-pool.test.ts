@@ -16,6 +16,7 @@ import * as generationWeight from "../../../server/artwork-generation-weight.ts"
 import * as cardCatalog from "../../../components/item-cards/catalog.ts";
 import * as galleryLayout from "../../../components/gallery-layout.ts";
 import * as itemDropChance from "../../../server/item-drop-chance.ts";
+import * as archiveDiscoveries from "../../../server/archive-discoveries.ts";
 
 const require = createRequire(import.meta.url);
 async function load<T>(relative: string, dependencies: Record<string, unknown> = {}, globals: Record<string, unknown> = {}) {
@@ -36,6 +37,7 @@ async function load<T>(relative: string, dependencies: Record<string, unknown> =
     "@/server/rarity-values": rarityValues,
     "@/server/artwork-effects": artworkEffects,
     "@/server/item-drop-chance": itemDropChance,
+    "@/server/archive-discoveries": archiveDiscoveries,
     ...dependencies,
   };
   return runInNewContext(`${code}\nexports`, {

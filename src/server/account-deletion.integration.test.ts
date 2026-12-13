@@ -16,6 +16,7 @@ import * as deletion from "./account-deletion.ts";
 import * as authorization from "./authorization.ts";
 import { settleExpiredAuctions } from "./auction-gameplay.ts";
 import * as chatCore from "./gallery-chat-core.ts";
+import * as localDevelopment from "./local-development.ts";
 import * as publicCore from "./public-showcase-core.ts";
 import type { GameItem } from "./gameplay.ts";
 import { OAUTH_PROVIDERS } from "./oauth-providers.ts";
@@ -77,6 +78,7 @@ async function routeHarness(db: Db) {
   let request = new Request("http://localhost");
   const session = await load<typeof import("./session.ts")>("./session.ts", {
     "server-only": {}, jose, "./authorization.ts": authorization,
+    "./local-development.ts": localDevelopment,
     "./mongodb.ts": { getDatabase: async () => db },
     "next/headers": {
       headers: async () => request.headers,
@@ -130,6 +132,27 @@ test("account deletion removes live personal data and coordinates concurrent gam
   const server = await MongoMemoryServer.create();
   const client = await new MongoClient(server.getUri()).connect();
   t.after(async () => { await client.close(); await server.stop(); });
+
+  await t.test("discovery logs are erased and transferred works cannot recreate the erased discoverer's archive", async () => {
+    const db = client.db("delete-archive-discoveries");
+    await seed(db);
+    await collection(db, "archive_discoveries").insertMany([
+      { _id: "target-discovery", owner: TARGET, title: "Work" },
+      { _id: "other-discovery", owner: OTHER, title: "Other work" },
+    ]);
+    await collection(db, "items").insertOne({
+      _id: "transferred-work", owner: OTHER, status: "claimed",
+      archive_discovery_owner: TARGET, archive_registration_pending: true,
+      archive_seen_at: "2026-12-10T12:00:00.000Z",
+    });
+    await deletion.deletePlayerAccount(db, TARGET, settleExpiredAuctions);
+    assert.equal(await collection(db, "archive_discoveries").countDocuments({ owner: TARGET }), 0);
+    assert.equal(await collection(db, "archive_discoveries").countDocuments({ owner: OTHER }), 1);
+    const transferred = await collection(db, "items").findOne({ _id: "transferred-work" });
+    assert.equal(transferred?.archive_discovery_owner, null);
+    assert.equal(transferred?.archive_seen_at, undefined);
+    assert.equal(transferred?.archive_registration_pending, undefined);
+  });
 
   await t.test("the endpoint requires authentication, same origin, and the exact confirmation phrase", async () => {
     const db = client.db("delete-guards");

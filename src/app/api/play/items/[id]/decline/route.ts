@@ -19,7 +19,7 @@ export async function POST(
   const item = await database.collection<GameItem>("items").findOne({
     _id: id,
     owner: auth.session.playerId,
-    status: { $in: ["unclaimed", "for_sale", "won"] },
+    status: "for_sale",
   });
   if (!item) {
     return NextResponse.json(

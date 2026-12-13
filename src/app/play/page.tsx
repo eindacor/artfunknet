@@ -11,11 +11,14 @@ import {
 import {
   getArchiveRecordArtStyles,
   getArchiveRecordModifiers,
-  type PlayerArtworkArchive,
 } from "@/server/archive-gameplay";
+import { getArchivePage, getArchiveSummaries } from "@/server/archive-browse";
 import { getHallOfFameDisplayRecords } from "@/server/hall-of-fame";
 import { getPlayerPlaythroughHistory } from "@/server/playthrough-snapshots";
 import { ensureArchiveStorage } from "@/server/archive-storage";
+import { registerPendingArchiveItems } from "@/server/archive-registration";
+import { getArchiveDiscoveries } from "@/server/archive-discoveries";
+import { recoverPendingBulkOperations } from "@/server/bulk-sale";
 import { getArtHistorianQuestViews } from "@/server/art-historian-gameplay";
 import {
   calculateGalleryRates,
@@ -42,9 +45,7 @@ import { ensureItemRevealStates } from "@/server/item-reveal";
 import type { GameItem, ItemAttribute, LootData } from "@/server/gameplay";
 import {
   hydrateGameItems,
-  hydratePlayerArtworkArchives,
 } from "@/server/item-artwork";
-import { getPlayerFacingArchivePermission } from "@/server/item-permissions";
 import { PRESERVATIONIST_ATTRIBUTE_ID } from "@/server/item-leveling";
 import {
   getArtworkEffects,
@@ -142,7 +143,7 @@ export const dynamic = "force-dynamic";
 export default async function PlayerPage({
   searchParams,
 }: {
-  searchParams: Promise<{ item?: string | string[] }>;
+  searchParams: Promise<{ item?: string | string[]; archiveArtwork?: string | string[] }>;
 }) {
   const [session, query] = await Promise.all([
     requirePlayer(),
@@ -150,6 +151,8 @@ export default async function PlayerPage({
   ]);
   const linkedItemId =
     typeof query.item === "string" ? query.item.trim() : "";
+  const linkedArchiveArtworkId =
+    typeof query.archiveArtwork === "string" ? query.archiveArtwork : "";
   const database = await getDatabase();
   const playerStatus = await database
     .collection<
@@ -170,8 +173,10 @@ export default async function PlayerPage({
     redirect("/play/onboarding");
   }
   await ensurePlayerKarma(database, session.playerId);
+  await recoverPendingBulkOperations(database, session.playerId);
   await removeExpiredTransientItems(database);
   await ensureArchiveStorage(database);
+  await registerPendingArchiveItems(database, session.playerId);
   const [playthroughSnapshots, hallOfFameRecords, activeAuctionCount] =
     await Promise.all([
       getPlayerPlaythroughHistory(database, session.playerId),
@@ -193,6 +198,11 @@ export default async function PlayerPage({
   if (!lootMetadata) {
     throw new Error("Loot metadata is unavailable.");
   }
+  const archiveOptions = {
+    activeArtStyles: cardRendererSettings.activeRendererIds,
+    seasonalArtworkIds: Object.values(getSeasonalArtworkSelections(lootMetadata.loot_data))
+      .filter((artworkId): artworkId is string => Boolean(artworkId)),
+  };
   let raffleState: RaffleState;
   try {
     raffleState = await settleRaffleIfDue(database, config);
@@ -356,11 +366,15 @@ export default async function PlayerPage({
       original: { $ne: true },
       vintage: { $ne: true },
     });
-  const rawArchives = await database
-    .collection<PlayerArtworkArchive>("player_artwork_archives")
-    .find({ owner: player._id })
-    .sort({ updated_at: -1 })
-    .toArray();
+  const archiveDiscoveries = await getArchiveDiscoveries(database, player._id);
+  const [rawArchives, { records: archives, ...archiveMeta }] = await Promise.all([
+    getArchiveSummaries(database, player._id, [...new Set(rawItems.map((item) => item.artwork_id))]),
+    getArchivePage(database, player._id, archiveOptions),
+  ]);
+  const initialArchiveEntry = archives.find((archive) => archive.artwork_id === linkedArchiveArtworkId)
+    ?? (linkedArchiveArtworkId
+      ? (await getArchivePage(database, player._id, { ...archiveOptions, artworkId: linkedArchiveArtworkId })).records[0] ?? null
+      : null);
   const archiveByArtwork = new Map(
     rawArchives.map((archive) => [archive.artwork_id, archive]),
   );
@@ -372,14 +386,8 @@ export default async function PlayerPage({
     const archivedArtStyles = archive
       ? getArchiveRecordArtStyles(archive)
       : [];
-    const archivePermission = getPlayerFacingArchivePermission(
-      item,
-      archivedCategories,
-      archivedArtStyles,
-    );
     return {
       ...item,
-      archivePermission,
       authenticationPermission: getAuthenticationPermission(item, player._id),
       redemptionPermission: getForgeryReturnPermission(
         item,
@@ -390,7 +398,6 @@ export default async function PlayerPage({
       archivedCategories,
     };
   });
-  const archives = await hydratePlayerArtworkArchives(database, rawArchives);
   const displayedItems = items.filter((item) => item.status === "displayed");
   const galleryRates = await calculateGalleryRates(
     database,
@@ -500,6 +507,27 @@ export default async function PlayerPage({
     typeof dealerDiscount?.parameters.cost_multiplier === "number"
       ? dealerDiscount.parameters.cost_multiplier
       : 1;
+  const directSaleBonus = legendaryAttributes.find(
+    (attribute) =>
+      displayedLegendaryIds.has(attribute._id) &&
+      attribute.active &&
+      attribute.code === "UNCLAIMED_ITEM_SELL_BONUS",
+  );
+  const directSaleMultiplier =
+    typeof directSaleBonus?.parameters.sell_multiplier === "number"
+      ? directSaleBonus.parameters.sell_multiplier
+      : 1;
+  const questSaleBonus = legendaryAttributes.find(
+    (attribute) =>
+      displayedLegendaryIds.has(attribute._id) &&
+      attribute.active &&
+      attribute.code === "QUEST_ITEM_SELL_BONUS",
+  );
+  const questSaleMultiplier = questSaleBonus
+    ? typeof questSaleBonus.parameters.sell_multiplier === "number"
+      ? questSaleBonus.parameters.sell_multiplier
+      : 2
+    : 1;
 
   const isMaxLevel = player.profile.level >= 50;
   const xpGoal = getXpGoal(player.profile.level);
@@ -556,12 +584,13 @@ export default async function PlayerPage({
         )}
         activeAuctionCount={activeAuctionCount}
         archives={JSON.parse(JSON.stringify(archives))}
+        initialArchiveMeta={archiveMeta}
+        initialArchiveEntry={initialArchiveEntry ? JSON.parse(JSON.stringify(initialArchiveEntry)) : null}
+        initialArchiveDiscoveries={archiveDiscoveries}
         forgePricing={{
           lootData: JSON.parse(JSON.stringify(lootMetadata.loot_data)),
           mintValueMultiplier: config.mintValueMultiplier,
-          seasonalArtworkIds: Object.values(
-            getSeasonalArtworkSelections(lootMetadata.loot_data),
-          ).filter((artworkId): artworkId is string => Boolean(artworkId)),
+          seasonalArtworkIds: archiveOptions.seasonalArtworkIds,
         }}
         crateOffers={crateOffers}
         raffle={{
@@ -574,6 +603,8 @@ export default async function PlayerPage({
         dailyDropCount={config.dailyDropCount}
         debugEnabled={settings.debugEnabled}
         dealerPriceMultiplier={dealerPriceMultiplier}
+        directSaleMultiplier={directSaleMultiplier}
+        questSaleMultiplier={questSaleMultiplier}
         items={JSON.parse(JSON.stringify(revealedItems))}
         galleryRates={galleryRates}
         galleryFinishes={galleryFinishes}
@@ -587,6 +618,7 @@ export default async function PlayerPage({
             : null
         }
         impersonating={impersonating}
+        isTestPlayer={player.test_account === true}
         canMakePrivateAuctionsPublic={Boolean(transferableAuctionEffect)}
         levelUpDiscountAvailable={levelUpDiscountAvailable}
         levelUpConditionMinimum={levelUpConditionMinimum}

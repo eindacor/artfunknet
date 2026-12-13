@@ -8,8 +8,6 @@ import {
   filterBulkLootCandidates,
   getBulkDisposalPermission,
   getFilteredBulkLootCandidates,
-  getBulkForgeryDialog,
-  getBulkForgeryMessage,
   recoverPendingBulkOperations,
   parseBulkSaleProtections,
   isBulkLootCandidate,
@@ -26,7 +24,6 @@ const protections = {
   keepLegendaries: true,
   keepMasterpieces: true,
   keepUnfoundQuestTargets: true,
-  keepUnarchived: true,
 };
 
 test("bulk sale protections preserve selected rarity tiers", () => {
@@ -34,7 +31,6 @@ test("bulk sale protections preserve selected rarity tiers", () => {
     shouldPreserveBulkSaleItem(
       {
         artwork: { rarity: "legendary" },
-        archivePermission: { allowed: false, reason: "Already archived." },
       },
       protections,
     ),
@@ -44,7 +40,6 @@ test("bulk sale protections preserve selected rarity tiers", () => {
     shouldPreserveBulkSaleItem(
       {
         artwork: { rarity: "masterpiece" },
-        archivePermission: { allowed: false, reason: "Already archived." },
       },
       protections,
     ),
@@ -58,22 +53,20 @@ test("bulk candidate eligibility includes originals but preserves permanent item
   assert.equal(isBulkLootCandidate({ original: false, permanent: true }), false);
 });
 
-test("bulk sale protection preserves archive-eligible variants", () => {
+test("bulk sale protection does not preserve common artwork without another protection", () => {
   assert.equal(
     shouldPreserveBulkSaleItem(
       {
         artwork: { rarity: "common" },
-        archivePermission: { allowed: true },
       },
       protections,
     ),
-    true,
+    false,
   );
   assert.equal(
     shouldPreserveBulkSaleItem(
       {
         artwork: { rarity: "common" },
-        archivePermission: { allowed: false, reason: "Already archived." },
       },
       protections,
     ),
@@ -98,10 +91,19 @@ test("bulk sale protection preserves quest targets", () => {
         artwork: { rarity: "common" },
         unsubmittedQuestTarget: false,
       },
-      { ...protections, keptArtStyleIds: [], keepUnarchived: false },
+      { ...protections, keptArtStyleIds: [] },
     ),
     false,
   );
+});
+
+test("bulk protection does not preserve common offers but retains rarity protection", () => {
+  const item = { artwork: { rarity: "common" as const } };
+  assert.equal(shouldPreserveBulkSaleItem({ ...item, status: "unclaimed" }, protections), false);
+  assert.equal(shouldPreserveBulkSaleItem({ ...item, status: "for_sale" }, protections), false);
+  assert.equal(shouldPreserveBulkSaleItem({
+    ...item, status: "unclaimed", artwork: { rarity: "rare" },
+  }, protections), true);
 });
 
 test("bulk quest protection ignores owned copies and ends only after submission to the Historian", async () => {
@@ -170,7 +172,6 @@ test("bulk quest protection ignores owned copies and ends only after submission 
       keepLegendaries: false,
       keepMasterpieces: false,
       keepUnfoundQuestTargets: true,
-      keepUnarchived: false,
     };
     for (const ownedStatus of ["claimed", "displayed"] as const) {
       await database.collection<GameItem>("items").updateOne({ _id: "owned-copy" }, { $set: { status: ownedStatus } });
@@ -233,7 +234,7 @@ test("selected bulk actions honor saved quest protection without blocking delibe
   await db.collection("players").updateOne({ _id: "player" }, {
     $set: { "profile.view_settings.bulkSaleProtections": {
       keptArtStyleIds: [], keepRares: false, keepLegendaries: false, keepMasterpieces: false,
-      keepUnfoundQuestTargets: true, keepUnarchived: false,
+      keepUnfoundQuestTargets: true,
     } },
   });
   assert.equal((await permission({ bulkAction: true }, "other-art")).allowed, true, "other players' targets do not block disposal");
@@ -305,7 +306,6 @@ test("bulk protections can filter auction-house-owned private auction items", as
         keepLegendaries: false,
         keepMasterpieces: false,
         keepUnfoundQuestTargets: false,
-        keepUnarchived: false,
       },
       [item],
     );
@@ -315,7 +315,7 @@ test("bulk protections can filter auction-house-owned private auction items", as
     ]);
     const unrestricted: BulkSaleProtections = {
       keptArtStyleIds: [], keepRares: false, keepLegendaries: false, keepMasterpieces: false,
-      keepUnfoundQuestTargets: false, keepUnarchived: false,
+      keepUnfoundQuestTargets: false,
     };
     const pending = { ...item, status: "unclaimed" as const, drop_chance_coefficient: 1e-9 };
     const candidates = [
@@ -352,7 +352,6 @@ test("bulk sale protection preserves only selected applied art styles", () => {
   const selectiveProtections: BulkSaleProtections = {
     ...protections,
     keptArtStyleIds: ["zine"],
-    keepUnarchived: false,
   };
   assert.equal(
     shouldPreserveBulkSaleItem(
@@ -431,24 +430,10 @@ test("parseBulkSaleProtections supports legacy art-style booleans", () => {
   }
 });
 
-test("getBulkForgeryMessage formats messages for sale and donation actions", () => {
-  const saleMsg = getBulkForgeryMessage(1, 2, true, "sale");
-  assert.equal(
-    saleMsg,
-    "The sale failed. 1 known forgery was detected and destroyed; 2 previously unknown forgeries were detected and returned to inventory.",
-  );
-
-  const donationMsg = getBulkForgeryMessage(2, 0, true, "donation");
-  assert.equal(
-    donationMsg,
-    "The donation failed. 2 known forgeries were detected and destroyed.",
-  );
-});
-
-test("getBulkForgeryDialog assigns correct dialog variants", () => {
-  assert.equal(getBulkForgeryDialog(1, 1, "test").variant, "mixed");
-  assert.equal(getBulkForgeryDialog(1, 0, "test").variant, "destroyed");
-  assert.equal(getBulkForgeryDialog(0, 1, "test").variant, "returned");
+test("bulk protections reject non-object JSON before any offer processing", () => {
+  for (const body of ["null", "true", "42", "[]", "\"unclaimed\""]) {
+    assert.deepEqual(parseBulkSaleProtections(body), { ok: false });
+  }
 });
 
 test("bulk operation recovery rolls back uncredited work and clears history", async () => {
@@ -478,6 +463,10 @@ test("bulk operation recovery rolls back uncredited work and clears history", as
       bulk_sale_operation: "sale-1",
       original: false,
     });
+    await database.collection("items").insertOne({
+      _id: "claimed-item", owner: "player-1", status: "bulk_sale_pending",
+      bulk_sale_operation: "sale-1", bulk_disposal_status: "claimed",
+    });
 
     await recoverPendingBulkOperations(database, "player-1");
 
@@ -490,6 +479,9 @@ test("bulk operation recovery rolls back uncredited work and clears history", as
     assert.equal(player?.profile.bulk_operation_receipt, undefined);
     assert.equal(player?.profile.bulk_sale_operations, undefined);
     assert.equal(player?.profile.bulk_donation_operations, undefined);
+    const claimed = await database.collection("items").findOne({ _id: "claimed-item" });
+    assert.equal(claimed?.status, "claimed", "recovery must not turn purchased inventory back into a free unclaimed offer");
+    assert.equal(claimed?.bulk_disposal_status, undefined);
   } finally {
     await client.close();
     await mongoServer.stop();

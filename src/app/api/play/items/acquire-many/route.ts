@@ -26,6 +26,8 @@ import { requirePlayerApi } from "@/server/player-api";
 import { recordTutorialAction } from "@/server/tutorial";
 import { TutorialElement } from "@/shared/tutorial";
 import { getItemDisposalFilter, getItemDisposalPermission } from "@/server/item-permissions";
+import { getArchiveAcquisitionUpdate } from "@/server/archive-gameplay";
+import { registerCollectedItems } from "@/server/archive-registration";
 
 type AcquireManyRequest = {
   itemIds?: unknown;
@@ -288,6 +290,7 @@ export async function POST(request: Request) {
               status: "claimed",
               date_received: nowIso,
               bulk_acquisition_operation: operationId,
+              ...getArchiveAcquisitionUpdate(item),
               ...(item.status === "for_sale" && purchaseRollCount !== null
                 ? { roll_count: purchaseRollCount }
                 : {}),
@@ -376,6 +379,9 @@ export async function POST(request: Request) {
     );
   }
 
+  await registerCollectedItems(database, selectedItems.map((item) => ({
+    ...item, status: "claimed", date_received: nowIso, ...getArchiveAcquisitionUpdate(item),
+  })));
   for (const item of selectedItems) {
     await checkItemForHallOfFameStatus(
       database,
@@ -463,10 +469,16 @@ async function rollbackAcquisition(
         date_received: item.date_received,
         roll_count: item.roll_count,
         tags: item.tags,
+        ...(item.original_style !== undefined ? { original_style: item.original_style } : {}),
+        ...(item.archive_acquisition ? { archive_acquisition: item.archive_acquisition } : {}),
+        ...(item.archive_registration_pending !== undefined ? { archive_registration_pending: item.archive_registration_pending } : {}),
         ...(item.expires_at ? { expires_at: item.expires_at } : {}),
       };
       const unsetter: Record<string, "" | 1 | true> = {
         bulk_acquisition_operation: "",
+        ...(item.original_style === undefined ? { original_style: "" as const } : {}),
+        ...(!item.archive_acquisition ? { archive_acquisition: "" as const } : {}),
+        ...(item.archive_registration_pending === undefined ? { archive_registration_pending: "" as const } : {}),
         ...(!item.expires_at ? { expires_at: "" as const } : {}),
       };
       return {

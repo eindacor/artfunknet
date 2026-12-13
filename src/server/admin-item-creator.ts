@@ -11,6 +11,7 @@ import {
 import type { ArtworkEffect } from "./artwork-effects-core.ts";
 import { getItemAttributeCounts } from "./item-attribute-counts.ts";
 import { getRerollCost } from "./item-reroll.ts";
+import { getArchiveAcquisitionUpdate } from "./archive-gameplay.ts";
 
 export const ADMIN_ITEM_ROLL_COUNT_MIN = -1_000_000;
 export const ADMIN_ITEM_ROLL_COUNT_MAX = 1_000_000;
@@ -57,6 +58,7 @@ export function buildAdminCreatedItem({
   lootData,
   mintValueMultiplier,
   owner,
+  discoveryPlayerId = null,
   now = new Date(),
 }: {
   artwork: Artwork;
@@ -66,6 +68,7 @@ export function buildAdminCreatedItem({
   lootData: LootData;
   mintValueMultiplier: number;
   owner: string;
+  discoveryPlayerId?: string | null;
   now?: Date;
 }): GameItem {
   if (
@@ -122,7 +125,9 @@ export function buildAdminCreatedItem({
       : 1,
     attributes: itemAttributes,
     card_renderer: customization.cardRenderer,
+    original_style: true,
     owner,
+    archive_discovery_owner: discoveryPlayerId,
     transaction_history: [
       {
         type: "generation" as const,
@@ -168,6 +173,7 @@ export function buildAdminCreatedItem({
   const renderedArtwork = { ...artwork, ...artworkOverrides };
   return {
     ...base,
+    ...(discoveryPlayerId ? getArchiveAcquisitionUpdate(base) : {}),
     values: calculateItemValues(base, renderedArtwork, lootData),
     reroll_cost: getRerollCost(base, artwork.rarity, lootData),
   };

@@ -200,16 +200,9 @@ test("forgery heat and offload XP increase with artwork rarity", () => {
 });
 
 test("forgery selection is limited to represented archive features", () => {
-  const archive: Pick<PlayerArtworkArchive, "entries"> = {
-    entries: [
-      {
-        source_item_id: "item",
-        modifiers: ["standard", "foil"],
-        art_style: "gallery",
-        value: 1,
-        archived_at: "",
-      },
-    ],
+  const archive: Pick<PlayerArtworkArchive, "modifiers" | "art_styles"> = {
+    modifiers: ["standard", "foil"],
+    art_styles: ["gallery"],
   };
   assert.deepEqual(validateForgerySelection(archive, ["foil"], "gallery"), {
     modifiers: ["foil"],

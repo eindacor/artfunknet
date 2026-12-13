@@ -1,10 +1,6 @@
 import type { Filter } from "mongodb";
 
 import type { GameItem } from "./gameplay.ts";
-import {
-  getUnarchivedArchiveData,
-  type ArchiveCategory,
-} from "./archive-gameplay.ts";
 
 export type ItemPermission =
   | { allowed: true; reason?: never }
@@ -36,7 +32,7 @@ const DISPOSAL_ACTIONS: Record<ItemDisposalAction, {
   },
   sell: {
     verb: "sold",
-    statuses: ["claimed", "unclaimed"],
+    statuses: ["claimed", "unclaimed", "for_sale"],
     protectsOriginal: true,
   },
   historian: {
@@ -83,7 +79,6 @@ export function getItemDisposalPermission(
   }
   return { allowed: true };
 }
-
 export function getItemDisposalFilter(
   action: ItemDisposalAction,
   status?: GameItem["status"],
@@ -140,76 +135,4 @@ export function getDisplayPermission(
   }
 
   return { allowed: true };
-}
-
-export function getArchivePermission(
-  item: Pick<
-    GameItem,
-    | "card_renderer"
-    | "foil"
-    | "lottery"
-    | "mint"
-    | "original"
-    | "repairing"
-    | "seasonal"
-    | "status"
-    | "unlocked"
-    | "vintage"
-    | "authenticity"
-  > & Partial<Pick<GameItem, "permanent">>,
-  archivedModifiers: readonly ArchiveCategory[],
-  archivedArtStyles: readonly string[],
-): ItemPermission {
-  if (item.permanent) {
-    return {
-      allowed: false,
-      reason: "Works in your permanent collection can't be archived.",
-    };
-  }
-  if (!["claimed", "displayed", "unclaimed", "for_sale"].includes(item.status)) {
-    return {
-      allowed: false,
-      reason: "This item is not eligible for the archive.",
-    };
-  }
-  if (item.original) {
-    return {
-      allowed: false,
-      reason: "Original artwork cannot be archived.",
-    };
-  }
-  if (item.repairing) {
-    return {
-      allowed: false,
-      reason: "Stop repairing this item before archiving it.",
-    };
-  }
-  if (item.authenticity.forgery && item.authenticity.identified) {
-    return {
-      allowed: false,
-      reason: "A known forgery cannot be archived.",
-    };
-  }
-
-  const additions = getUnarchivedArchiveData(
-    item,
-    archivedModifiers,
-    archivedArtStyles,
-  );
-  if (additions.modifiers.length === 0 && additions.artStyles.length === 0) {
-    return {
-      allowed: false,
-      reason:
-        "This item's modifiers and art style are already represented in the archive.",
-    };
-  }
-  return { allowed: true };
-}
-
-export function getPlayerFacingArchivePermission(
-  item: Parameters<typeof getArchivePermission>[0],
-  archivedModifiers: readonly ArchiveCategory[],
-  archivedArtStyles: readonly string[],
-): ItemPermission {
-  return getArchivePermission(item, archivedModifiers, archivedArtStyles);
 }

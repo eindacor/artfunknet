@@ -271,8 +271,8 @@ export default function ArtStyleDialog({
                           <i
                             aria-label={
                               archived
-                                ? "Archived for this artwork"
-                                : "Not archived for this artwork"
+                                ? "Discovered for this artwork"
+                                : "Not discovered for this artwork"
                             }
                             className={`fa fa-archive art-style-archive-indicator${
                               archived ? "" : " unarchived"
@@ -280,8 +280,8 @@ export default function ArtStyleDialog({
                             role="img"
                             title={
                               archived
-                                ? "Archived for this artwork"
-                                : "Not archived for this artwork"
+                                ? "Discovered for this artwork"
+                                : "Not discovered for this artwork"
                             }
                           />
                           <small>

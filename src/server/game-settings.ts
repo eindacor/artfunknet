@@ -90,6 +90,7 @@ export type GameplayConfig = {
   galleryVisitorScale: number;
   offerRevealThresholds: OfferRevealThresholds;
   dailyDropCount: number;
+  archiveDiscoveryLimit: number;
   crateValueScalar: number;
   standardCrateCostScalar: number;
   foilCrateCostScalar: number;
@@ -147,6 +148,7 @@ export const DEFAULT_ACTUAL_GAMEPLAY_CONFIG: GameplayConfig = {
   galleryVisitorScale: GALLERY_VISITOR_SCALE.default,
   offerRevealThresholds: { ...DEFAULT_OFFER_REVEAL_THRESHOLDS },
   dailyDropCount: 50,
+  archiveDiscoveryLimit: 20,
   crateValueScalar: 1.8,
   standardCrateCostScalar: 1,
   foilCrateCostScalar: 1.5,
@@ -199,6 +201,7 @@ export const DEFAULT_DEBUG_GAMEPLAY_CONFIG: GameplayConfig = {
   galleryVisitorScale: GALLERY_VISITOR_SCALE.default,
   offerRevealThresholds: { ...DEFAULT_OFFER_REVEAL_THRESHOLDS },
   dailyDropCount: 20,
+  archiveDiscoveryLimit: 20,
   crateValueScalar: 1,
   standardCrateCostScalar: 1,
   foilCrateCostScalar: 1,
@@ -268,6 +271,7 @@ type StoredGameplayConfig = {
   gallery_visitor_scale?: number;
   offer_reveal_thresholds?: OfferRevealThresholds;
   daily_drop_count?: number;
+  archive_discovery_limit?: number;
   crate_value_scalar?: number;
   standard_crate_cost_scalar?: number;
   foil_crate_cost_scalar?: number;
@@ -355,6 +359,7 @@ export function toStoredGameplayConfig(
     gallery_visitor_scale: config.galleryVisitorScale,
     offer_reveal_thresholds: { ...config.offerRevealThresholds },
     daily_drop_count: config.dailyDropCount,
+    archive_discovery_limit: config.archiveDiscoveryLimit,
     crate_value_scalar: config.crateValueScalar,
     standard_crate_cost_scalar: config.standardCrateCostScalar,
     foil_crate_cost_scalar: config.foilCrateCostScalar,
@@ -415,6 +420,7 @@ export function validateGameplayConfig(
     ["galleryArtworkCenterHeightCm", "Gallery artwork centerline height (cm)", GALLERY_ARTWORK_CENTER_HEIGHT_CM.min, GALLERY_ARTWORK_CENTER_HEIGHT_CM.max],
     ["galleryOverviewDistanceCm", "Gallery overview distance (cm)", GALLERY_OVERVIEW_DISTANCE_CM.min, GALLERY_OVERVIEW_DISTANCE_CM.max],
     ["dailyDropCount", "Daily drop count", 1, 100],
+    ["archiveDiscoveryLimit", "Recent discovery limit", 1, Number.MAX_SAFE_INTEGER - 1],
     ["galleryPayoutIntervalMinutes", "Gallery payout interval", 1, 1_440],
     ["displayLevelIntervalMinutes", "Display level interval", 1, 10_080],
     ["displayLevelCap", "Display level cap", 1, 1_000],
@@ -582,6 +588,7 @@ export function validateGameplayConfig(
       galleryVisitorScale,
       offerRevealThresholds: offerRevealThresholds.value,
       dailyDropCount: values.dailyDropCount,
+      archiveDiscoveryLimit: values.archiveDiscoveryLimit,
       crateValueScalar,
       standardCrateCostScalar: crateCostScalars.standardCrateCostScalar,
       foilCrateCostScalar: crateCostScalars.foilCrateCostScalar,
@@ -738,6 +745,7 @@ function readConfig(
   defaults: GameplayConfig,
 ): GameplayConfig {
   const thresholds = validateOfferRevealThresholds(stored?.offer_reveal_thresholds);
+  const discoveryLimit = stored?.archive_discovery_limit;
   return {
     galleryCameraHeightCm: normalizeGalleryCameraHeightCm(stored?.gallery_camera_height_cm),
     galleryArtworkCenterHeightCm: normalizeGalleryArtworkCenterHeightCm(stored?.gallery_artwork_center_height_cm),
@@ -747,6 +755,9 @@ function readConfig(
       ? thresholds.value
       : { ...defaults.offerRevealThresholds },
     dailyDropCount: stored?.daily_drop_count ?? defaults.dailyDropCount,
+    archiveDiscoveryLimit: typeof discoveryLimit === "number" &&
+      Number.isSafeInteger(discoveryLimit) && discoveryLimit > 0 && discoveryLimit < Number.MAX_SAFE_INTEGER
+      ? discoveryLimit : defaults.archiveDiscoveryLimit,
     crateValueScalar:
       stored?.crate_value_scalar ?? defaults.crateValueScalar,
     standardCrateCostScalar:

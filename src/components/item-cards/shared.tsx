@@ -170,9 +170,6 @@ export function ItemPropertyBadges({
     showLifecycle && item.tags.includes("for sale")
       ? { key: "for-sale", label: "for sale" }
       : null,
-    item.archivePermission?.allowed
-      ? { key: "archivable", label: "archivable" }
-      : null,
     item.mint ? { key: "mint", label: "mint" } : null,
     item.foil ? { key: "foil", label: "foil" } : null,
     item.unlocked ? { key: "unlocked", label: "unlocked" } : null,
@@ -233,7 +230,7 @@ export function ItemVariantBadges({
 
       {currentCategories.map((category) => (
         <span
-          aria-label={`${category}${archivedCategories.has(category) ? ", archived" : ""}`}
+          aria-label={`${category}${archivedCategories.has(category) ? ", discovered" : ""}`}
           className={`item-property-badge property-${category}${
             archivedCategories.has(category) ? " variant-archived" : ""
           }`}
@@ -249,7 +246,7 @@ export function ItemVariantBadges({
         return (
           <span
             aria-label={`${cosmetic?.name ?? style}${
-              archivedArtStyles.has(style) ? ", archived" : ""
+              archivedArtStyles.has(style) ? ", discovered" : ""
             }`}
             className={`item-property-badge property-art-style${
               archivedArtStyles.has(style) ? " variant-archived" : ""
@@ -279,7 +276,7 @@ export function ArchivedCategoryBadges({
     <span className="item-property-badges archived-category-badges">
       {displayedCategories.map((category) => (
         <span
-          aria-label={`${category}, ${archived.has(category) ? "archived" : "not archived"}`}
+          aria-label={`${category}, ${archived.has(category) ? "discovered" : "not discovered"}`}
           className={`item-property-badge property-${category}${
             archived.has(category) ? "" : " archive-property-missing"
           }`}
@@ -318,7 +315,7 @@ export function ArchivedArtStyleBadges({
         return (
           <span
             aria-label={`${cosmetic?.name ?? style}, ${
-              archived.has(style) ? "archived" : "not archived"
+              archived.has(style) ? "discovered" : "not discovered"
             }`}
             className={`item-property-badge property-art-style${
               archived.has(style) ? "" : " archive-property-missing"
@@ -444,12 +441,20 @@ export function CompleteItemRecord({
           <Fact
             label="Rarity"
             value={
-              <span className="card-rarity-label">
+              <span className="card-rarity-label" data-rarity={item.artwork.rarity}>
                 {item.artwork.rarity}
               </span>
             }
           />
           <Fact label="Promotion Level" value={item.level} />
+          <Fact
+            label="Original style"
+            value={
+              <span>
+                {(item.original_style ?? item.mint === true) ? "Yes" : "No (changed or unverified)"}
+              </span>
+            }
+          />
           <Fact
             label="Condition"
             value={

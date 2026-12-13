@@ -17,6 +17,8 @@ import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
 import { recordTutorialAction } from "@/server/tutorial";
 import { TutorialElement } from "@/shared/tutorial";
+import { getArchiveAcquisitionUpdate } from "@/server/archive-gameplay";
+import { registerCollectedItems } from "@/server/archive-registration";
 
 type PlayerRecord = {
   _id: string;
@@ -99,22 +101,17 @@ export async function POST() {
   }
 
   const operationId = randomUUID();
-  await database.collection<GameItem>("items").updateMany(
-    {
-      _id: { $in: selectedItems.map((item) => item._id) },
-      owner: player._id,
-      status: "unclaimed",
-      revealed: { $ne: false },
-      ...unexpiredFilter,
-    },
-    {
-      $set: {
+  await database.collection<GameItem>("items").bulkWrite(selectedItems.map((item) => ({
+    updateOne: {
+      filter: { _id: item._id, owner: player._id, status: "unclaimed", revealed: { $ne: false }, ...unexpiredFilter },
+      update: { $set: {
         status: "claimed",
         date_received: nowIso,
         bulk_claim_operation: operationId,
-      },
+        ...getArchiveAcquisitionUpdate(item),
+      } },
     },
-  );
+  })));
 
   const claimedItems = await database
     .collection<GameItem>("items")
@@ -140,20 +137,20 @@ export async function POST() {
     },
   );
   if (tracked.modifiedCount !== 1) {
-    await database.collection<GameItem>("items").updateMany(
-      {
-        owner: player._id,
-        status: "claimed",
-        bulk_claim_operation: operationId,
-      },
-      {
-        $set: { status: "unclaimed" },
-        $unset: {
-          bulk_claim_operation: "",
-          date_received: "",
-        },
-      },
-    );
+    const originals = new Map(selectedItems.map((item) => [item._id, item]));
+    await database.collection<GameItem>("items").bulkWrite(claimedItems.map((item) => {
+      const original = originals.get(item._id)!;
+      const setter: Record<string, unknown> = { status: "unclaimed" };
+      const unsetter: Record<string, ""> = { bulk_claim_operation: "" };
+      for (const field of ["date_received", "original_style", "archive_acquisition", "archive_registration_pending"] as const) {
+        if (original[field] === undefined) unsetter[field] = "";
+        else setter[field] = original[field];
+      }
+      return { updateOne: {
+        filter: { _id: item._id, owner: player._id, status: "claimed", bulk_claim_operation: operationId },
+        update: { $set: setter, $unset: unsetter },
+      } };
+    }));
     return NextResponse.json(
       { error: "The collected items could not be added to your playthrough record." },
       { status: 500 },
@@ -208,6 +205,7 @@ export async function POST() {
     );
   }
 
+  await registerCollectedItems(database, claimedItems);
   for (const item of claimedItems) {
     await checkItemForHallOfFameStatus(database, item, player).catch((error) => {
       console.error(

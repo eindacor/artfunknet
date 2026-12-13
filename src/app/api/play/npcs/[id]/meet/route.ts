@@ -4,6 +4,7 @@ import { TutorialElement } from "@/shared/tutorial";
 import { refreshGalleryMetadata } from "@/server/gallery-metadata";
 import { recordEconomyMetricsSafely } from "@/server/economy-metrics";
 import { getItemDisposalFilter } from "@/server/item-permissions";
+import { creditItemDisposal } from "@/server/bulk-sale";
 
 import {
   getGameplayGenerationMap,
@@ -53,7 +54,6 @@ import {
   type HydratedGameItem,
 } from "@/server/item-artwork";
 import {
-  restoreTransferredHallOfFameItem,
   transferIfHallOfFameItem,
 } from "@/server/hall-of-fame";
 import {
@@ -69,7 +69,6 @@ import { getRerollCost } from "@/server/item-reroll";
 import {
   punishForgeryQuality,
   notifyForgeryDetection,
-  rewardUndetectedForgeryExit,
   sanitizePlayerFacingAuthenticity,
   shouldDestroyDetectedForgery,
 } from "@/server/forgery-gameplay";
@@ -1124,7 +1123,6 @@ export async function POST(
     const generatedOfferIds: string[] = [];
     let hallOfFameTransferred = false;
     let reservedTarget: GameItem | null = null;
-    let removedTarget: GameItem | null = null;
     let collectorResaleAuction: Auction | null = null;
     let collectorResaleItem: HydratedGameItem | null = null;
     let galleryChanged = false;
@@ -1365,7 +1363,6 @@ export async function POST(
           const commissionCoefficient =
             getCollectorAuctionCommissionCoefficient(collectorAuctionEffect);
           let collectorAuction: Auction | null = null;
-          let preserved = false;
           if (commissionCoefficient !== null && !hydrated.authenticity.forgery) {
             collectorAuction = await createCollectorResaleAuction(
               database,
@@ -1378,18 +1375,16 @@ export async function POST(
               },
             );
           } else {
-            preserved = await transferIfHallOfFameItem(database, {
-              ...candidate,
-              status: "collector_pending",
-            });
-            if (!preserved) {
-              const removed = await database.collection<GameItem>("items").deleteOne({
-                _id: candidate._id,
-                owner: player._id,
-                status: "collector_pending",
-              });
-              if (removed.deletedCount !== 1) continue;
-            }
+            const paid = await creditItemDisposal(
+              database, candidate, "sale", { status: "collector_pending" },
+              { "profile.bank_balance": reward.amount },
+              { forgeryExit: { artworkTitle: hydrated.artwork.title, rarity: hydrated.artwork.rarity, method: "collector" } },
+            );
+            if (!paid) throw new Error("The Collector buyout reward could not be paid.");
+            reservedTarget = null;
+            totalReward += reward.amount;
+            soldCount += 1;
+            continue;
           }
           const paid = await database.collection<Player>("players").updateOne(
             { _id: player._id, active: true },
@@ -1411,34 +1406,15 @@ export async function POST(
                 },
                 { $set: { status: candidate.status } },
               );
-            } else if (preserved) {
-              await restoreTransferredHallOfFameItem(database, {
-                ...candidate,
-                status: candidate.status,
-              });
-            } else {
-              await database.collection<GameItem>("items").insertOne({
-                ...candidate,
-                status: candidate.status,
-              });
             }
             throw new Error("The Collector buyout reward could not be paid.");
           }
           reservedTarget = null;
           if (collectorAuction) {
             collectorAuctionIds.push(collectorAuction._id);
-          } else if (!preserved) {
-            await deleteCommunityReactions(database, "item", [candidate._id]);
           }
           totalReward += reward.amount;
           soldCount += 1;
-          if (!collectorAuction) {
-            await rewardUndetectedForgeryExit(database, hydrated, {
-              artworkTitle: hydrated.artwork.title,
-              method: "collector",
-              removedByPlayerId: player._id,
-            });
-          }
         }
         await recordEconomyMetricsSafely(database, {
           amount: totalReward,
@@ -1643,6 +1619,13 @@ export async function POST(
       const commissionCoefficient = keptItem
         ? null
         : getCollectorAuctionCommissionCoefficient(collectorAuctionEffect);
+      let collectorBonusMoney = 0;
+      if (reward.type === "xp") {
+        const moneyForXpEffect = await getDisplayedLegendaryEffect(database, player._id, "MONEY_FOR_XP");
+        collectorBonusMoney = Math.floor(reward.amount * getLegendaryNumberParameter(
+          moneyForXpEffect, "money_per_xp", moneyForXpEffect ? 2 : 0,
+        ));
+      }
 
       if (keptItem) {
         const restored = await database.collection<GameItem>("items").updateOne(
@@ -1670,76 +1653,58 @@ export async function POST(
           },
         );
       } else {
-        hallOfFameTransferred = await transferIfHallOfFameItem(database, {
-          ...target,
-          status: "collector_pending",
-        });
-        if (!hallOfFameTransferred) {
-          const removed = await database.collection<GameItem>("items").deleteOne({
-            _id: target._id,
-            owner: player._id,
-            status: "collector_pending",
-          });
-          if (removed.deletedCount !== 1) {
-            throw new Error("The Collector could not collect the artwork.");
-          }
-        }
-        removedTarget = target;
+        const paid = await creditItemDisposal(
+          database, target, "sale", { status: "collector_pending" },
+          { "profile.bank_balance": reward.type === "xp" ? collectorBonusMoney : reward.amount },
+          {
+            xp: reward.type === "xp" ? reward.amount : 0,
+            forgeryExit: { artworkTitle: hydratedTarget.artwork.title, rarity: hydratedTarget.artwork.rarity, method: "collector" },
+          },
+        );
+        if (!paid) throw new Error("The Collector could not collect the artwork.");
         reservedTarget = null;
       }
 
-      let rewardResult;
-      let collectorBonusMoney = 0;
-      if (reward.type === "xp") {
-        const xpResult = applyXp(
-          currentPlayer.profile.level,
-          currentPlayer.profile.xp,
-          reward.amount,
-        );
-        const moneyForXpEffect = await getDisplayedLegendaryEffect(
-          database,
-          player._id,
-          "MONEY_FOR_XP",
-        );
-        collectorBonusMoney = Math.floor(
-          reward.amount *
-            getLegendaryNumberParameter(
-              moneyForXpEffect,
-              "money_per_xp",
-              moneyForXpEffect ? 2 : 0,
-            ),
-        );
-        rewardResult = await database.collection<Player>("players").updateOne(
-          {
-            _id: player._id,
-            active: true,
-            "profile.level": currentPlayer.profile.level,
-            "profile.xp": currentPlayer.profile.xp,
-          },
-          {
-            $set: {
-              "profile.level": xpResult.level,
-              "profile.xp": xpResult.xp,
-              ...Object.fromEntries(
-                Object.entries(getCapsForLevel(xpResult.level)).map(
-                  ([key, value]) => [`profile.${key}`, value],
+      if (keptItem || collectorResaleAuction) {
+        let rewardResult;
+        if (reward.type === "xp") {
+          const xpResult = applyXp(
+            currentPlayer.profile.level,
+            currentPlayer.profile.xp,
+            reward.amount,
+          );
+          rewardResult = await database.collection<Player>("players").updateOne(
+            {
+              _id: player._id,
+              active: true,
+              "profile.level": currentPlayer.profile.level,
+              "profile.xp": currentPlayer.profile.xp,
+            },
+            {
+              $set: {
+                "profile.level": xpResult.level,
+                "profile.xp": xpResult.xp,
+                ...Object.fromEntries(
+                  Object.entries(getCapsForLevel(xpResult.level)).map(
+                    ([key, value]) => [`profile.${key}`, value],
+                  ),
                 ),
-              ),
+              },
+              $inc: {
+                "profile.lottery_tickets": xpResult.lotteryTickets,
+                "profile.bank_balance": collectorBonusMoney,
+              },
             },
-            $inc: {
-              "profile.lottery_tickets": xpResult.lotteryTickets,
-              "profile.bank_balance": collectorBonusMoney,
-            },
-          },
-        );
-      } else {
-        rewardResult = await database.collection<Player>("players").updateOne(
-          { _id: player._id, active: true },
-          { $inc: { "profile.bank_balance": reward.amount } },
-        );
-      }
-      if (rewardResult.modifiedCount !== 1) {
-        throw new Error("The Collector reward could not be applied.");
+          );
+        } else {
+          rewardResult = await database.collection<Player>("players").updateOne(
+            { _id: player._id, active: true },
+            { $inc: { "profile.bank_balance": reward.amount } },
+          );
+        }
+        if (rewardResult.modifiedCount !== 1) {
+          throw new Error("The Collector reward could not be applied.");
+        }
       }
       if (collectorResaleAuction) reservedTarget = null;
       await recordEconomyMetricsSafely(database, [
@@ -1765,16 +1730,6 @@ export async function POST(
           source: "art-collector-xp-conversion",
         },
       ]);
-      if (!keptItem && !collectorResaleAuction) {
-        if (!hallOfFameTransferred) {
-          await deleteCommunityReactions(database, "item", [target._id]);
-        }
-        await rewardUndetectedForgeryExit(database, hydratedTarget, {
-          artworkTitle: hydratedTarget.artwork.title,
-          method: "collector",
-          removedByPlayerId: player._id,
-        });
-      }
 
       return NextResponse.json({
         status: "ok",
@@ -1844,18 +1799,6 @@ export async function POST(
             },
             { $set: { status: reservedTarget.status } },
           ),
-        );
-      } else if (removedTarget) {
-        cleanup.push(
-          hallOfFameTransferred
-            ? restoreTransferredHallOfFameItem(database, {
-                ...removedTarget,
-                status: removedTarget.status,
-              })
-            : database.collection<GameItem>("items").insertOne({
-                ...removedTarget,
-                status: removedTarget.status,
-              }),
         );
       }
       await Promise.all(cleanup);

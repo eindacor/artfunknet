@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { requireAdminApi } from "@/server/admin-api";
+import { requireLocalTestAccountApi } from "@/server/admin-api";
 import { getDatabase } from "@/server/mongodb";
 
 type BalanceRequest = {
@@ -11,7 +11,7 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const auth = await requireAdminApi();
+  const auth = await requireLocalTestAccountApi();
   if (!auth.ok) return auth.response;
 
   const body = (await request.json()) as BalanceRequest;

@@ -17,6 +17,13 @@ import { useTutorial } from "@/components/tutorial/tutorial-provider";
 import { ART_DONOR_ATTRIBUTE_ID } from "@/server/legendary-attributes";
 
 import ArchiveEntryDialog from "@/components/archive-entry-dialog";
+import ArchiveDiscoveries, { useArchiveDiscoveries } from "@/components/archive-discoveries";
+import ArchiveLeaderboard from "@/components/archive-leaderboard";
+import { getArchiveThumbnailDiscoveryId, useArchiveThumbnailDiscovery } from "@/components/use-archive-thumbnail-discovery";
+import type { ArchiveDiscoverySnapshot } from "@/server/archive-discoveries";
+import type { ArchivePage } from "@/server/archive-browse";
+import { useArchiveBrowse } from "@/components/use-archive-browse";
+import DashboardPagination from "@/components/dashboard-pagination";
 import CollectionBulkConfirmationDialog from "@/components/collection-bulk-confirmation-dialog";
 import ForgeryDialog from "@/components/forgery-dialog";
 import ArtworkThumbnail from "@/components/artwork-thumbnail";
@@ -48,7 +55,6 @@ import PlayHistoryPanel from "@/components/play-history-panel";
 import type { PlaythroughSnapshot } from "@/server/playthrough-snapshots";
 import type { HallOfFameDisplayRecord } from "@/server/hall-of-fame";
 import GalleryView from "@/components/gallery-view";
-import ArchiveConfirmationDialog from "@/components/item-cards/archive-confirmation-dialog";
 import AuctionListingDialog from "@/components/item-cards/auction-listing-dialog";
 import ArtStyleDialog from "@/components/item-cards/art-style-dialog";
 import { useCardCosmetics } from "@/components/item-cards/card-cosmetics-provider";
@@ -102,9 +108,6 @@ import { getDailyCrateItemCount, isDailyCrateReady, type DailyCrateState } from 
 import { getArtworkImageUrl } from "@/server/artwork-image-url";
 import {
   ARCHIVE_FILTER_CATEGORIES,
-  filterAndSortArchiveEntries,
-  getArchiveArtStyle,
-  getArchiveCategories,
   getDefaultArchiveBrowseFilters,
   getArchivePropertyProgress,
   type ArchiveBrowseFilters,
@@ -138,7 +141,6 @@ import {
 } from "@/server/item-leveling";
 import {
   FEATURE_ARTWORK_DESCRIPTION,
-  getArchivePermission,
   getDisplayPermission,
   getItemDisposalPermission,
   type ItemDisposalAction,
@@ -251,12 +253,11 @@ type CollectionBulkAction =
   | "repair"
   | "sell"
   | "historian"
-  | "archive"
   | "donate";
 
 type CollectionDestructiveBulkAction = Extract<
   CollectionBulkAction,
-  "sell" | "historian" | "archive" | "donate"
+  "sell" | "historian" | "donate"
 >;
 
 type CollectionBulkAvailability = {
@@ -265,8 +266,8 @@ type CollectionBulkAvailability = {
 };
 
 type LootBulkAction =
-  | "archive"
   | "acquire"
+  | "resell"
   | "donate"
   | "remove"
   | "historian"
@@ -275,7 +276,7 @@ type LootBulkAction =
 
 type LootDestructiveBulkAction = Extract<
   LootBulkAction,
-  "archive" | "donate" | "remove" | "historian" | "purchase-donate"
+  "resell" | "donate" | "remove" | "historian" | "purchase-donate"
 >;
 
 type CollectorResult = {
@@ -384,7 +385,10 @@ export default function GameDashboard({
   offerRevealThresholds = DEFAULT_OFFER_REVEAL_THRESHOLDS,
   items,
   archiveArtStyleIds,
-  archives,
+  archives: initialArchives,
+  initialArchiveMeta,
+  initialArchiveEntry = null,
+  initialArchiveDiscoveries = { recent: [], unacknowledgedItemIds: [], unread: false, latestId: null },
   galleryRates,
   galleryMetadata,
   galleryFinishes,
@@ -393,6 +397,7 @@ export default function GameDashboard({
   galleryCameraHeightCm,
   galleryArtworkCenterHeightCm,
   impersonating,
+  isTestPlayer = false,
   canMakePrivateAuctionsPublic,
   levelUpDiscountAvailable,
   levelUpConditionMinimum,
@@ -405,6 +410,8 @@ export default function GameDashboard({
   dailyEventDay,
   dailyDropCount,
   dealerPriceMultiplier,
+  directSaleMultiplier = 1,
+  questSaleMultiplier = 1,
   debugEnabled,
   npcs,
   quests,
@@ -425,6 +432,9 @@ export default function GameDashboard({
   items: HydratedGameItem[];
   archiveArtStyleIds: string[];
   archives: HydratedPlayerArtworkArchive[];
+  initialArchiveMeta: Omit<ArchivePage, "records">;
+  initialArchiveEntry?: HydratedPlayerArtworkArchive | null;
+  initialArchiveDiscoveries?: ArchiveDiscoverySnapshot;
   galleryRates: GalleryRates;
   galleryMetadata: GalleryMetadataSnapshot | null;
   galleryFinishes: GalleryFinishes;
@@ -433,6 +443,7 @@ export default function GameDashboard({
   galleryCameraHeightCm?: number;
   galleryArtworkCenterHeightCm?: number;
   impersonating: boolean;
+  isTestPlayer?: boolean;
   canMakePrivateAuctionsPublic: boolean;
   levelUpDiscountAvailable: boolean;
   levelUpConditionMinimum: number;
@@ -450,6 +461,8 @@ export default function GameDashboard({
   dailyEventDay: number;
   dailyDropCount: number;
   dealerPriceMultiplier: number;
+  directSaleMultiplier?: number;
+  questSaleMultiplier?: number;
   debugEnabled: boolean;
   npcs: NpcView[];
   quests: ArtHistorianQuestView[];
@@ -483,6 +496,8 @@ export default function GameDashboard({
   }, [archiveArtStyleIds, cardCosmetics]);
   const { showTutorial, fulfillTutorial, updateTutorial } = useTutorial();
   const router = useRouter();
+  const archiveThumbnailRoot = useRef<HTMLDivElement>(null);
+  useArchiveThumbnailDiscovery(playerId, archiveThumbnailRoot);
   const hydrated = useSyncExternalStore(
     subscribeToHydration,
     getHydratedSnapshot,
@@ -533,6 +548,19 @@ export default function GameDashboard({
   );
   const [now, setNow] = useState(initialNow);
   const dailyEventAttention = useDailyEventAttention(playerId, now);
+  const { snapshot: archiveDiscoveries } = useArchiveDiscoveries(
+    playerId, initialArchiveDiscoveries, section === "archive",
+  );
+  const unacknowledgedArchiveItems = useMemo(
+    () => new Set(archiveDiscoveries.unacknowledgedItemIds),
+    [archiveDiscoveries.unacknowledgedItemIds],
+  );
+  useEffect(() => {
+    if (section === "archive" && archiveDiscoveries.latestId &&
+        archiveDiscoveries.latestId !== initialArchiveDiscoveries.latestId) {
+      router.refresh();
+    }
+  }, [archiveDiscoveries.latestId, initialArchiveDiscoveries.latestId, router, section]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [actionDialog, setActionDialog] =
@@ -549,14 +577,12 @@ export default function GameDashboard({
   const enableReveals = player.viewSettings.enableReveals;
   const viewSettingsSaveQueue = useRef(Promise.resolve());
   const [dailyCrateUpdate, setDailyCrateUpdate] = useState<DailyCrateState | null>(null);
-  const [revealedLootIds, setRevealedLootIds] = useState<string[]>([]);
   const [revealedOfferIds, setRevealedOfferIds] = useState<Set<string>>(() => new Set());
   const [offerRevealTransitions, setOfferRevealTransitions] = useState<Record<string, OfferRevealTransition>>({});
   const [pendingOfferReveals, setPendingOfferReveals] = useState<Set<string>>(() => new Set());
   const [offerRevealItem, setOfferRevealItem] = useState<HydratedGameItem | null>(null);
   const [offerRevealError, setOfferRevealError] = useState("");
   const [revealingOfferBatch, setRevealingOfferBatch] = useState(false);
-  const offerRevealQueue = useRef<HydratedGameItem[]>([]);
   const offerRevealRequests = useRef(new Map<string, AbortController>());
   const offerRevealTimers = useRef(new Map<string, number>());
   const offerRevealMounted = useRef(true);
@@ -627,6 +653,11 @@ export default function GameDashboard({
   const [archiveFilters, setArchiveFilters] = useState<ArchiveBrowseFilters>(
     getDefaultArchiveBrowseFilters,
   );
+  const archiveBrowse = useArchiveBrowse(
+    playerId, { ...initialArchiveMeta, records: initialArchives }, archiveFilters, section === "archive",
+  );
+  const archiveMeta = archiveBrowse.snapshot;
+  const archives = archiveMeta.records;
 
   useEffect(() => {
     const timer = window.setTimeout(
@@ -683,8 +714,6 @@ export default function GameDashboard({
   } | null>(null);
   const [auctionListingItem, setAuctionListingItem] =
     useState<HydratedGameItem | null>(null);
-  const [archiveConfirmationItem, setArchiveConfirmationItem] =
-    useState<HydratedGameItem | null>(null);
   const [valuableItemConfirmation, setValuableItemConfirmation] = useState<{
     action: "sell" | "donate" | "purchase-donate";
     item: HydratedGameItem;
@@ -692,7 +721,11 @@ export default function GameDashboard({
   const [historianSubmissionItem, setHistorianSubmissionItem] =
     useState<HydratedGameItem | null>(null);
   const [archiveEntryDetails, setArchiveEntryDetails] =
-    useState<HydratedPlayerArtworkArchive | null>(null);
+    useState<HydratedPlayerArtworkArchive | null>(() =>
+      initialSection === "archive"
+        ? initialArchiveEntry ?? archives.find((archive) => archive.artwork_id === searchParams.get("archiveArtwork")) ?? null
+        : null,
+    );
   const [forgeryDialogInitialArchiveId, setForgeryDialogInitialArchiveId] =
     useState<string | null | undefined>(undefined);
   const [commemorateDialogOpen, setCommemorateDialogOpen] = useState(false);
@@ -892,31 +925,6 @@ export default function GameDashboard({
       ),
     [quests],
   );
-  const bulkArchivableLoot = useMemo(
-    () =>
-      (activeLootCategory?.entries ?? [])
-        .filter((entry) => !entry.auction)
-        .map((entry) => entry.item)
-        .filter((item) =>
-          !bulkSaleProtections.keepUnarchived &&
-          ["unclaimed", "for_sale"].includes(item.status) &&
-          getArchivePermission(
-            item, item.archivedCategories ?? [], item.archivedArtStyles ?? [],
-          ).allowed &&
-          (item.status !== "for_sale" ||
-            Math.floor(item.values.dealer * dealerPriceMultiplier) <= player.bankBalance) &&
-          getBulkItemProtection(
-            {
-              ...item,
-              ...(revealedOfferIds.has(item._id) ? { revealed: true } : {}),
-              unsubmittedQuestTarget: unsubmittedQuestTargetArtworkIds.has(item.artwork_id),
-            },
-            bulkSaleProtections,
-            offerRevealThresholds,
-          ).allowed,
-        ),
-    [activeLootCategory?.entries, bulkSaleProtections, dealerPriceMultiplier, player.bankBalance, unsubmittedQuestTargetArtworkIds, offerRevealThresholds, revealedOfferIds],
-  );
   const bulkSellableLoot = useMemo(
     () =>
       unclaimed.filter(
@@ -1101,7 +1109,7 @@ export default function GameDashboard({
     [archiveArtStyleIds, archives, forgePricing.seasonalArtworkIds],
   );
   const archiveArtStyleOptions = useMemo(() => {
-    const styleIds = new Set(archives.flatMap((archive) => archive.artStyles));
+    const styleIds = new Set(archiveMeta.artStyleIds);
     const knownStyles = cardCosmetics.filter((style) =>
       styleIds.has(style.id),
     ).map((style) => ({
@@ -1114,7 +1122,7 @@ export default function GameDashboard({
       .sort((left, right) => left.localeCompare(right))
       .map((styleId) => ({ id: styleId, label: styleId }));
     return [...knownStyles, ...historicalStyles];
-  }, [archives, cardCosmetics]);
+  }, [archiveMeta.artStyleIds, cardCosmetics]);
   const normalizedArchiveFilters = useMemo(
     () => ({
       ...archiveFilters,
@@ -1128,11 +1136,7 @@ export default function GameDashboard({
     }),
     [archiveArtStyleOptions, archiveFilters],
   );
-  const filteredArchiveEntries = useMemo(
-    () =>
-      filterAndSortArchiveEntries(archiveEntries, normalizedArchiveFilters),
-    [archiveEntries, normalizedArchiveFilters],
-  );
+  const filteredArchiveEntries = archiveEntries;
   const defaultCollectionItemId = showTutorial(TutorialElement.TUTORIAL_SELECT_ITEM)
     ? null : sortedHomeInventory[0]?._id ?? null;
   const effectiveSelectedCollectionItemIds =
@@ -1203,6 +1207,8 @@ export default function GameDashboard({
         availableInventorySlots,
         bankBalance: player.bankBalance,
         dealerPriceMultiplier,
+        directSaleMultiplier,
+        questSaleMultiplier,
         bulkSaleProtections,
         offerRevealThresholds,
         quests,
@@ -1216,6 +1222,8 @@ export default function GameDashboard({
       offerRevealThresholds,
       revealedOfferIds,
       dealerPriceMultiplier,
+      directSaleMultiplier,
+      questSaleMultiplier,
       player.bankBalance,
       quests,
       selectedLootEntries,
@@ -1317,7 +1325,6 @@ export default function GameDashboard({
 
   function clearOfferRevealTransitions() {
     offerRevealContext.current += 1;
-    offerRevealQueue.current = [];
     setRevealingOfferBatch(false);
     offerRevealTimers.current.forEach((timer) => window.clearTimeout(timer));
     offerRevealTimers.current.clear();
@@ -1434,40 +1441,23 @@ export default function GameDashboard({
     }
   }
 
-  async function revealQueuedOffers() {
-    const context = offerRevealContext.current;
-    while (offerRevealQueue.current.length > 0) {
-      const item = offerRevealQueue.current.shift()!;
-      if (getOfferRevealTier(item, offerRevealThresholds) === 3) {
-        setOfferRevealError("");
-        setOfferRevealItem(item);
-        return;
-      }
-      const revealed = await revealOffers([item]);
-      if (!offerRevealMounted.current || context !== offerRevealContext.current) return;
-      if (!revealed) {
-        offerRevealQueue.current = [];
-        break;
-      }
-    }
-    setRevealingOfferBatch(false);
-  }
-
   async function revealSelectedOffers(selectedItems: HydratedGameItem[]) {
     if (revealingOfferBatch || offerRevealRequests.current.size > 0) return;
     const unrevealedItems = [...new Map(
       selectedItems.filter((item) => !offerIsRevealed(item)).map((item) => [item._id, item]),
     ).values()];
     if (unrevealedItems.length === 0) return;
-    setRevealingOfferBatch(true);
-    if (unrevealedItems.filter((item) => getOfferRevealTier(item, offerRevealThresholds) === 3).length > 1) {
-      const context = offerRevealContext.current;
-      await revealOffers(unrevealedItems, true);
-      if (offerRevealMounted.current && context === offerRevealContext.current) setRevealingOfferBatch(false);
+    if (unrevealedItems.length === 1) {
+      requestOfferReveal(unrevealedItems[0]);
       return;
     }
-    offerRevealQueue.current = unrevealedItems;
-    void revealQueuedOffers();
+    setRevealingOfferBatch(true);
+    const context = offerRevealContext.current;
+    try {
+      await revealOffers(unrevealedItems, true);
+    } finally {
+      if (offerRevealMounted.current && context === offerRevealContext.current) setRevealingOfferBatch(false);
+    }
   }
 
   async function confirmOfferReveal() {
@@ -1475,7 +1465,6 @@ export default function GameDashboard({
     if (offerRevealItem && await revealOffers([offerRevealItem]) && offerRevealMounted.current &&
       context === offerRevealContext.current) {
       setOfferRevealItem(null);
-      if (revealingOfferBatch) void revealQueuedOffers();
     }
   }
 
@@ -1486,10 +1475,16 @@ export default function GameDashboard({
   function selectDashboardSection(nextSection: typeof section) {
     offerRevealSection.current = nextSection;
     setSection(nextSection);
-    setRevealedLootIds([]);
     clearOfferRevealTransitions();
     setOfferRevealItem(null);
     if (nextSection === "loot") setSelectedLootEntryKeys(null);
+  }
+
+  function openArchiveDiscovery(artworkId: string): boolean {
+    const archive = archives.find((entry) => entry.artwork_id === artworkId);
+    if (!archive) return false;
+    setArchiveEntryDetails(archive);
+    return true;
   }
 
   function visitOwnGallery(itemId?: string) {
@@ -1502,7 +1497,7 @@ export default function GameDashboard({
     router.replace(`/play?${params}`, { scroll: false });
   }
 
-  function act(url: string, onSuccess?: () => void) {
+  function act(url: string, onSuccess?: () => void, options: { reload?: boolean } = {}) {
     setError("");
     setNotice("");
     startTransition(async () => {
@@ -1534,7 +1529,8 @@ export default function GameDashboard({
         }
         updateTutorial(body.tutorial);
         onSuccess?.();
-        router.refresh();
+        if (options.reload) window.location.reload();
+        else router.refresh();
       } catch {
         setError(
           "The action could not be completed. Please refresh the page and try again.",
@@ -1646,7 +1642,6 @@ export default function GameDashboard({
     entries: LootEntry[];
   }) {
     setLootCategory(category.id);
-    setRevealedLootIds([]);
     clearOfferRevealTransitions();
     setSelectedLootEntryKeys(
       category.entries[0] ? [category.entries[0].key] : [],
@@ -1825,7 +1820,9 @@ export default function GameDashboard({
               );
             }
 
-            if (typeof result.amount === "number") {
+            if (typeof result.netAmount === "number") {
+              totalMoney += result.netAmount;
+            } else if (typeof result.amount === "number") {
               totalMoney += result.amount;
             }
             if (typeof result.karma === "number") {
@@ -1977,6 +1974,11 @@ export default function GameDashboard({
                   { bulkAction: true },
                 );
               }
+            } else if (action === "resell") {
+              result = await postAction(
+                `/api/play/items/${entry.item._id}/sell`,
+                { bulkAction: true },
+              );
             } else if (action === "purchase-donate") {
               result = await postAction(
                 `/api/play/items/${entry.item._id}/donate`,
@@ -2005,7 +2007,9 @@ export default function GameDashboard({
               );
             }
 
-            if (typeof result.amount === "number") {
+            if (typeof result.netAmount === "number") {
+              totalMoney += result.netAmount;
+            } else if (typeof result.amount === "number") {
               totalMoney += result.amount;
             }
             if (typeof result.karma === "number") {
@@ -2079,6 +2083,11 @@ export default function GameDashboard({
   ) {
     const permission = getItemDisposalPermission(item, "historian");
     if (!permission.allowed) return permission.reason;
+    if (["unclaimed", "for_sale"].includes(item.status)) {
+      if (item.status === "for_sale" && Math.floor(item.values.dealer * dealerPriceMultiplier) > player.bankBalance) {
+        return "You do not have enough money to purchase this artwork.";
+      }
+    }
     if (matchingQuestCount === 0) {
       return "This artwork is not needed by an active quest.";
     }
@@ -2254,84 +2263,11 @@ export default function GameDashboard({
     });
   }
 
-  function archiveAllLoot() {
-    if (bulkSaleProtections.keepUnarchived) {
-      setError('Turn off "Keep unarchived" to archive all offers.');
-      return;
-    }
-    const itemsToArchive = [...bulkArchivableLoot];
-    setError("");
-    setNotice("");
-    startTransition(async () => {
-      let completed = 0;
-      let archived = 0;
-      let remainingBudget = player.bankBalance;
-      const progressByArtwork = new Map(archives.map((archive) => [
-        archive.artwork_id,
-        { modifiers: archive.modifiers, artStyles: archive.artStyles },
-      ]));
-      const specialOutcomes: ActionDialogResult[] = [];
-      try {
-        await viewSettingsSaveQueue.current;
-        for (const item of itemsToArchive) {
-          const progress = progressByArtwork.get(item.artwork_id) ?? {
-            modifiers: item.archivedCategories ?? [],
-            artStyles: item.archivedArtStyles ?? [],
-          };
-          if (!getArchivePermission(item, progress.modifiers, progress.artStyles).allowed) continue;
-          const purchaseCost = item.status === "for_sale"
-            ? Math.floor(item.values.dealer * dealerPriceMultiplier)
-            : 0;
-          if (purchaseCost > remainingBudget) continue;
-          const response = await fetch(`/api/play/items/${item._id}/archive`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ bulkAction: true }),
-          });
-          const body = await response.json().catch(() => ({})) as {
-            actionDialog?: ActionDialogResult;
-            error?: string;
-          };
-          if (!response.ok) throw new Error(body.error ?? "An offer could not be archived.");
-          completed += 1;
-          if (isActionDialogResult(body.actionDialog)) {
-            specialOutcomes.push(body.actionDialog);
-          } else {
-            archived += 1;
-            remainingBudget -= purchaseCost;
-            progressByArtwork.set(item.artwork_id, {
-              modifiers: [...new Set([...progress.modifiers, ...getArchiveCategories(item)])],
-              artStyles: [...new Set([...progress.artStyles, getArchiveArtStyle(item)])].filter((style) => style !== "museum"),
-            });
-          }
-        }
-        if (specialOutcomes.length > 0) {
-          setActionDialog({
-            variant: specialOutcomes.length === 1 ? specialOutcomes[0].variant : "mixed",
-            title: specialOutcomes.length === 1 ? specialOutcomes[0].title : "Archive inspection outcomes",
-            message: specialOutcomes.map((outcome) => outcome.message).join(" "),
-          });
-        }
-        setNotice(
-          `Archived ${archived} ${archived === 1 ? "artwork" : "artworks"}.${
-            specialOutcomes.length > 0
-              ? ` ${specialOutcomes.length} ${specialOutcomes.length === 1 ? "offer had a special forgery outcome." : "offers had special forgery outcomes."}`
-              : ""
-          }`,
-        );
-        router.refresh();
-      } catch (archiveError) {
-        const message = archiveError instanceof Error ? archiveError.message : "The bulk archive action could not be completed.";
-        setError(completed > 0 ? `${completed} ${completed === 1 ? "offer was" : "offers were"} processed before archiving stopped. ${message}` : message);
-        router.refresh();
-      }
-    });
-  }
-
   function sellAllLoot() {
     setError("");
     setNotice("");
     startTransition(async () => {
+      await viewSettingsSaveQueue.current;
       const response = await fetch("/api/play/items/sell-all", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2683,7 +2619,6 @@ export default function GameDashboard({
   ) {
     setError("");
     setNotice("");
-    setRevealedLootIds([]);
     setCrateOpening({ crateId: crate.id, phase: "opening" });
     try {
       const response = await fetch(endpoint, {
@@ -2698,7 +2633,6 @@ export default function GameDashboard({
       const body = (await response.json()) as {
         error?: string;
         itemCount?: number;
-        item_ids?: string[];
         message?: string;
         dailyCrate?: DailyCrateState;
         tutorial?: TutorialProgress;
@@ -2712,7 +2646,6 @@ export default function GameDashboard({
       setCrateOpening({ crateId: crate.id, phase: "opened" });
       if (body.dailyCrate) setDailyCrateUpdate(body.dailyCrate);
       setNotice(message);
-      setRevealedLootIds(body.item_ids ?? []);
       setLootCategory("unclaimed");
       setSelectedLootEntryKeys(null);
       router.refresh();
@@ -2759,41 +2692,9 @@ export default function GameDashboard({
     setMintConfirmation({ actionLabel, onConfirm });
   }
 
-  function archiveAction(item: HydratedGameItem) {
-    if (!["claimed", "unclaimed", "for_sale"].includes(item.status)) {
-      return null;
-    }
-    const purchaseAmount =
-      item.status === "for_sale"
-        ? Math.floor(item.values.dealer * dealerPriceMultiplier)
-        : 0;
-    const permission =
-      item.archivePermission ??
-      getArchivePermission(
-        item,
-        item.archivedCategories ?? [],
-        item.archivedArtStyles ?? [],
-      );
-    const disabledReason = !permission.allowed
-      ? permission.reason
-      : purchaseAmount > player.bankBalance
-          ? "You do not have enough money to archive this dealer offer."
-          : undefined;
-
-    return (
-      <ItemActionButton
-        destructive
-        icon="fa-archive"
-        label={
-          purchaseAmount > 0
-            ? `Purchase and archive for $${purchaseAmount.toLocaleString()}`
-            : "Archive permanently"
-        }
-        disabled={pending || Boolean(disabledReason)}
-        disabledReason={disabledReason}
-        onClick={() => setArchiveConfirmationItem(item)}
-      />
-    );
+  function directSaleAmount(item: HydratedGameItem) {
+    const questMultiplier = unsubmittedQuestTargetArtworkIds.has(item.artwork_id) ? questSaleMultiplier : 1;
+    return Math.floor(item.values.sell * directSaleMultiplier * questMultiplier);
   }
 
   function galleryVisitorDisabled(npc: NpcView | GalleryNpcView) {
@@ -3203,15 +3104,13 @@ export default function GameDashboard({
       const purchaseAmount = Math.floor(
         item.values.dealer * dealerPriceMultiplier,
       );
-      const purchaseDisabledReason = inventoryFullForItem
-        ? "Your inventory is currently full."
-        : purchaseAmount > player.bankBalance
+      const disposalPurchaseDisabledReason = purchaseAmount > player.bankBalance
           ? "You do not have enough money to purchase this artwork."
           : undefined;
-      const purchaseDonationDisabledReason = donatePermission.reason ??
-        (purchaseAmount > player.bankBalance
-          ? "You do not have enough money to purchase this artwork."
-          : undefined);
+      const purchaseDisabledReason = inventoryFullForItem
+        ? "Your inventory is currently full."
+        : disposalPurchaseDisabledReason;
+      const purchaseDonationDisabledReason = donatePermission.reason ?? disposalPurchaseDisabledReason;
       return (
         <>
           <ItemActionButton
@@ -3221,7 +3120,6 @@ export default function GameDashboard({
             disabled={pending}
             onClick={() => act(`/api/play/items/${item._id}/decline`)}
           />
-          {archiveAction(item)}
           <ItemActionButton
             destructive
             icon="fa-binoculars"
@@ -3259,7 +3157,7 @@ export default function GameDashboard({
         <ItemActionButton
           destructive
           icon="fa-usd"
-          label={`Sell immediately for $${item.values.sell.toLocaleString()}`}
+          label={`Sell immediately for $${directSaleAmount(item).toLocaleString()}`}
           disabled={pending || !sellPermission.allowed}
           disabledReason={sellPermission.reason}
           onClick={() => requestItemRemoval(item, "sell")}
@@ -3274,20 +3172,12 @@ export default function GameDashboard({
         />
         <ItemActionButton
           destructive
-          icon="fa-times"
-          label="Decline and remove from game"
-          disabled={pending}
-          onClick={() => act(`/api/play/items/${item._id}/decline`)}
-        />
-        <ItemActionButton
-          destructive
           icon="fa-binoculars"
           label="Collect and set for sale"
           disabled={pending || !collectorPermission.allowed || inventoryFullForItem}
           disabledReason={collectorPermission.reason ?? (inventoryFullForItem ? "Your inventory is currently full." : undefined)}
           onClick={() => act(`/api/play/items/${item._id}/claim-and-set-for-sale`)}
         />
-        {archiveAction(item)}
         <ItemActionButton
           destructive
           icon="fa-museum"
@@ -3447,12 +3337,11 @@ export default function GameDashboard({
         <ItemActionButton
           destructive
           icon="fa-usd"
-          label={`Sell for $${item.values.sell.toLocaleString()}`}
+          label={`Sell for $${directSaleAmount(item).toLocaleString()}`}
           disabled={pending || !sellPermission.allowed}
           disabledReason={sellPermission.reason}
           onClick={() => requestItemRemoval(item, "sell")}
         />
-        {archiveAction(item)}
         <ItemActionButton
           destructive
           icon="fa-share-square"
@@ -3484,10 +3373,6 @@ export default function GameDashboard({
   function renderLootThumbnail({ auction, item, key }: LootEntry) {
     const tier = getOfferRevealTier(item, offerRevealThresholds);
     const unrevealed = !offerIsRevealed(item);
-    const revealIndex = auction
-      ? -1
-      : revealedLootIds.indexOf(item._id);
-    const arriving = enableReveals && revealIndex >= 0 && !revealedOfferIds.has(item._id) && !(unrevealed && tier === 3);
     const label = unrevealed ? `Select unrevealed level ${tier} offer`
       : `Preview ${item.artwork.title} by ${item.artwork.artist}`;
     return (
@@ -3495,10 +3380,11 @@ export default function GameDashboard({
         aria-busy={pendingOfferReveals.has(item._id)}
         aria-label={label}
         aria-pressed={selectedLootEntryKeysSet.has(key)}
-        className={`${selectedLootEntryKeysSet.has(key) ? "selected" : ""} ${
-          arriving ? "loot-item-reveal" : ""
-        }`.trim()}
+        className={selectedLootEntryKeysSet.has(key) ? "selected" : ""}
         data-rarity={item.artwork.rarity}
+        data-archive-discovery-item={getArchiveThumbnailDiscoveryId(
+          item, playerId, unrevealed, Boolean(offerRevealTransitions[item._id]),
+        )}
         data-tutorial-element={!auction && item.status === "unclaimed" ? TutorialElement.TUTORIAL_CLAIM_ITEM : undefined}
         disabled={pendingOfferReveals.has(item._id)}
         key={key}
@@ -3513,11 +3399,6 @@ export default function GameDashboard({
           setSelectedLootEntryKeys([key]);
           requestOfferReveal(item);
         }}
-        style={
-          arriving
-            ? { animationDelay: `${Math.min(revealIndex * 30, 300)}ms` }
-            : undefined
-        }
         tier={tier}
         transitionTier={enableReveals ? offerRevealTransitions[item._id] : undefined}
         title={unrevealed ? label : `${item.artwork.title} by ${item.artwork.artist}`}
@@ -3526,6 +3407,8 @@ export default function GameDashboard({
       >
         <ItemThumbnail
           alt=""
+          archiveDiscovery={!unrevealed && !offerRevealTransitions[item._id] &&
+            unacknowledgedArchiveItems.has(item._id)}
           item={item}
           researchTarget={
             unsubmittedQuestTargetArtworkIds.has(item.artwork_id)
@@ -3551,6 +3434,9 @@ export default function GameDashboard({
         aria-pressed={selectedCollectionItemIdsSet.has(item._id)}
         className={selectedCollectionItemIdsSet.has(item._id) ? "selected" : ""}
         data-rarity={item.artwork.rarity}
+        data-archive-discovery-item={getArchiveThumbnailDiscoveryId(
+          item, playerId, unrevealed, Boolean(offerRevealTransitions[item._id]),
+        )}
         key={item._id}
         onClick={(event) => toggleCollectionItemSelection(item._id, event)}
         onContextMenu={(event) => event.preventDefault()}
@@ -3571,6 +3457,8 @@ export default function GameDashboard({
       >
         <ItemThumbnail
           alt=""
+          archiveDiscovery={!unrevealed && !offerRevealTransitions[item._id] &&
+            unacknowledgedArchiveItems.has(item._id)}
           item={item}
           researchTarget={unsubmittedQuestTargetArtworkIds.has(item.artwork_id)}
           showDisplayStatus={showDisplayStatus}
@@ -3598,6 +3486,9 @@ export default function GameDashboard({
           aria-label={`Preview ${artworkLabel}`}
           aria-pressed={selectedCollectionItemIdsSet.has(item._id)}
           className="home-featured-select"
+          data-archive-discovery-item={getArchiveThumbnailDiscoveryId(
+            item, playerId, unrevealed, Boolean(offerRevealTransitions[item._id]),
+          )}
           onClick={(event) => toggleCollectionItemSelection(item._id, event)}
           onContextMenu={(event) => event.preventDefault()}
           onPointerCancel={cancelCollectionItemLongPress}
@@ -3614,7 +3505,13 @@ export default function GameDashboard({
           type="button"
           unrevealed={unrevealed}
         >
-          <FeaturedWorkContent item={item} legendaryEffect={legendaryEffect} unrevealed={unrevealed} />
+          <FeaturedWorkContent
+            archiveDiscovery={!unrevealed && !offerRevealTransitions[item._id] &&
+              unacknowledgedArchiveItems.has(item._id)}
+            item={item}
+            legendaryEffect={legendaryEffect}
+            unrevealed={unrevealed}
+          />
         </OfferThumbnail>
         <button
           aria-label={`View ${artworkLabel} in your gallery`}
@@ -3693,20 +3590,18 @@ export default function GameDashboard({
           legendaryAttributes={legendaryAttributes}
           onCancel={() => {
             setOfferRevealItem(null);
-            offerRevealQueue.current = [];
-            setRevealingOfferBatch(false);
           }}
           onConfirm={() => { void confirmOfferReveal(); }}
           saving={pendingOfferReveals.has(offerRevealItem._id)}
         />
       ) : null}
-      <div className="max-w-[1800px] m-auto">
+      <div className="max-w-[1800px] m-auto" ref={archiveThumbnailRoot}>
         <PlayerDashboardToolbar
-          archiveCount={archives.length}
+          archiveDiscoveriesUnread={archiveDiscoveries.unread}
           dailyEventCallsToAction={dailyEventAttention.callsToAction}
           level={player.level}
           isMaxLevel={player.isMaxLevel}
-          offerCount={unclaimed.length}
+          offerCount={lootEntries.length}
           questCount={quests.length}
           section={section}
           socialBattery={socialBattery}
@@ -3885,7 +3780,6 @@ export default function GameDashboard({
                               const next = event.target.value as OfferSort;
                               setOffersSort(next);
                               setSelectedLootEntryKeys(null);
-                              setRevealedLootIds([]);
                               saveViewSettings({ offersSort: next });
                             }}
                             value={offersSort}
@@ -3902,7 +3796,6 @@ export default function GameDashboard({
                               const next = event.target.value as OfferSortDirection;
                               setOffersSortDirection(next);
                               setSelectedLootEntryKeys(null);
-                              setRevealedLootIds([]);
                               saveViewSettings({ offersSortDirection: next });
                             }}
                             value={offersSortDirection}
@@ -3951,17 +3844,6 @@ export default function GameDashboard({
                       </div>
                       <div className="loot-section-controls">
                         <div className="loot-section-actions">
-                        {activeLootCategory?.id === "unclaimed" || activeLootCategory?.id === "for-sale" ? (
-                          <button
-                            className="archive-all-loot"
-                            disabled={pending || bulkSaleProtections.keepUnarchived || bulkArchivableLoot.length === 0}
-                            onClick={archiveAllLoot}
-                            type="button"
-                          >
-                            <i aria-hidden="true" className="fa fa-archive" />{" "}
-                            {activeLootCategory.id === "for-sale" ? "Purchase and archive all" : "Archive all"}
-                          </button>
-                        ) : null}
                         {activeLootCategory?.id === "unclaimed" ? (
                           <>
                             <button
@@ -3970,6 +3852,7 @@ export default function GameDashboard({
                                 pending || bulkSellableLoot.length === 0
                               }
                               onClick={donateAllLoot}
+                              title="Unrevealed items are always kept."
                               type="button"
                             >
                               <i
@@ -4088,7 +3971,6 @@ export default function GameDashboard({
                                 ["keepRares", "Keep rares"],
                                 ["keepLegendaries", "Keep legendaries"],
                                 ["keepMasterpieces", "Keep masterpieces"],
-                                ["keepUnarchived", "Keep unarchived"],
                                 [
                                   "keepUnfoundQuestTargets",
                                   "Keep unsubmitted quest targets",
@@ -4180,6 +4062,7 @@ export default function GameDashboard({
                       onAction={requestLootBulkAction}
                       pending={pending}
                       purchaseCost={lootBulkState.totalPurchaseCost}
+                      resaleProceeds={selectedLootEntries.reduce((sum, entry) => sum + directSaleAmount(entry.item), 0)}
                       totalValue={lootBulkTotalValue}
                     />
                   ) : selectedLootItem && selectedLootUnrevealed ? (
@@ -4567,7 +4450,7 @@ export default function GameDashboard({
         ) : null}
 
         {section === "archive" ? (
-          <section className="archive">
+          <section aria-busy={archiveBrowse.loading || undefined} className="archive">
             <header className="archive-heading">
               <button
                 className="archive-forgery-button"
@@ -4577,184 +4460,214 @@ export default function GameDashboard({
                 <i aria-hidden="true" className="fa fa-user-secret" />
                 Create a forgery
               </button>
+              {isTestPlayer ? (
+                <button
+                  className="archive-reset-button"
+                  disabled={pending}
+                  onClick={() => act("/api/play/archive/reset", undefined, { reload: true })}
+                  type="button"
+                >
+                  Reset archive
+                </button>
+              ) : null}
             </header>
-            {archives.length === 0 ? (
-              <p className="empty-state">Your archive is empty.</p>
-            ) : (
-              <>
-                <div className="archive-filters">
-                  <label className="archive-search">
-                    <span>Search archive</span>
-                    <input
-                      onChange={(event) =>
-                        setArchiveFilters((current) => ({
-                          ...current,
-                          search: event.target.value,
-                        }))
-                      }
-                      placeholder="artist or artwork"
-                      type="search"
-                      value={normalizedArchiveFilters.search}
-                    />
-                  </label>
-                  <label>
-                    <span>Sort</span>
-                    <select
-                      onChange={(event) =>
-                        setArchiveFilters((current) => ({
-                          ...current,
-                          sort: event.target.value as ArchiveSort,
-                        }))
-                      }
-                      value={normalizedArchiveFilters.sort}
-                    >
-                      <ArchiveSortOptions />
-                    </select>
-                  </label>
-                  <label>
-                    <span>Rarity</span>
-                    <select
-                      onChange={(event) =>
-                        setArchiveFilters((current) => ({
-                          ...current,
-                          rarity: event.target.value as
-                            | ArtworkRarity
-                            | "all",
-                        }))
-                      }
-                      value={normalizedArchiveFilters.rarity}
-                    >
-                      <option value="all">all rarities</option>
-                      {ARTWORK_RARITIES.map((rarity) => (
-                        <option key={rarity} value={rarity}>
-                          {rarity}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <span>Progress</span>
-                    <select
-                      onChange={(event) =>
-                        setArchiveFilters((current) => ({
-                          ...current,
-                          completion: event.target.value as
-                            ArchiveBrowseFilters["completion"],
-                        }))
-                      }
-                      value={normalizedArchiveFilters.completion}
-                    >
-                      <option value="all">all entries</option>
-                      <option value="incomplete">incomplete</option>
-                      <option value="complete">complete</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>Unlocked art style</span>
-                    <select
-                      onChange={(event) =>
-                        setArchiveFilters((current) => ({
-                          ...current,
-                          artStyle: event.target.value,
-                        }))
-                      }
-                      value={normalizedArchiveFilters.artStyle}
-                    >
-                      <option value="">all art styles</option>
-                      {archiveArtStyleOptions.map((style) => (
-                        <option key={style.id} value={style.id}>
-                          {style.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <details className="archive-filter-details">
-                    <summary>
-                      Variant filters
-                      <span>
-                        {filteredArchiveEntries.length}/{archiveEntries.length}
-                      </span>
-                    </summary>
-                    <div className="archive-variant-filters">
-                      {ARCHIVE_FILTER_CATEGORIES.map((category) => (
-                        <label key={category}>
-                          <span>{ARCHIVE_FILTER_LABELS[category]}</span>
-                          <select
-                            onChange={(event) =>
-                              setArchiveFilters((current) => ({
-                                ...current,
-                                variants: {
-                                  ...current.variants,
-                                  [category]: event.target
-                                    .value as ArchiveFilterMode,
-                                },
-                              }))
-                            }
-                            value={
-                              normalizedArchiveFilters.variants[category]
-                            }
-                          >
-                            <option value="any">Any</option>
-                            <option value="only">Only</option>
-                            <option value="exclude">Exclude</option>
-                          </select>
-                        </label>
-                      ))}
-                      <button
-                        className="archive-clear-filters"
-                        onClick={() =>
-                          setArchiveFilters(getDefaultArchiveBrowseFilters())
-                        }
-                        type="button"
-                      >
-                        Clear filters
-                      </button>
-                    </div>
-                  </details>
-                </div>
-                {filteredArchiveEntries.length === 0 ? (
-                  <p className="empty-state">No archive entries match.</p>
+            <div className="archive-discovery-layout">
+              <div className="archive-browse">
+                {archiveMeta.total === 0 ? (
+                  <p className="empty-state">Your archive is empty.</p>
                 ) : (
-                  <div className="archive-artwork-grid">
-                    {filteredArchiveEntries.map(
-                      ({ archive, complete, progress }) => (
-                        <OfferThumbnail
-                          aria-label={`Open archive entry for ${archive.artwork.title} by ${archive.artwork.artist}, ${progress.archived} of ${progress.total} properties archived`}
-                          className="archive-artwork-thumbnail"
-                          data-complete={complete ? "true" : undefined}
-                          data-rarity={archive.artwork.rarity}
-                          key={archive._id}
-                          onClick={() => setArchiveEntryDetails(archive)}
-                          tier={getOfferRevealTier({
-                            artwork: archive.artwork,
-                          })}
-                          title={`${archive.artwork.title} by ${archive.artwork.artist}`}
-                          type="button"
-                          unrevealed={false}
+                  <>
+                    <div className="archive-filters">
+                      <label className="archive-search">
+                        <span>Search archive</span>
+                        <input
+                          onChange={(event) =>
+                            setArchiveFilters((current) => ({
+                              ...current,
+                              search: event.target.value,
+                            }))
+                          }
+                          placeholder="artist or artwork"
+                          type="search"
+                          value={normalizedArchiveFilters.search}
+                        />
+                      </label>
+                      <label>
+                        <span>Sort</span>
+                        <select
+                          onChange={(event) =>
+                            setArchiveFilters((current) => ({
+                              ...current,
+                              sort: event.target.value as ArchiveSort,
+                            }))
+                          }
+                          value={normalizedArchiveFilters.sort}
                         >
-                          <ArtworkThumbnail
-                            adjustment={getArtworkThumbnailAdjustment(archive.artwork)}
-                            alt=""
-                            artworkId={archive.artwork_id}
-                            image={archive.artwork.image}
-                            size={82}
+                          <ArchiveSortOptions />
+                        </select>
+                      </label>
+                      <label>
+                        <span>Rarity</span>
+                        <select
+                          onChange={(event) =>
+                            setArchiveFilters((current) => ({
+                              ...current,
+                              rarity: event.target.value as
+                                | ArtworkRarity
+                                | "all",
+                            }))
+                          }
+                          value={normalizedArchiveFilters.rarity}
+                        >
+                          <option value="all">all rarities</option>
+                          {ARTWORK_RARITIES.map((rarity) => (
+                            <option key={rarity} value={rarity}>
+                              {rarity}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        <span>Progress</span>
+                        <select
+                          onChange={(event) =>
+                            setArchiveFilters((current) => ({
+                              ...current,
+                              completion: event.target.value as
+                                ArchiveBrowseFilters["completion"],
+                            }))
+                          }
+                          value={normalizedArchiveFilters.completion}
+                        >
+                          <option value="all">all entries</option>
+                          <option value="incomplete">incomplete</option>
+                          <option value="complete">complete</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Unlocked art style</span>
+                        <select
+                          onChange={(event) =>
+                            setArchiveFilters((current) => ({
+                              ...current,
+                              artStyle: event.target.value,
+                            }))
+                          }
+                          value={normalizedArchiveFilters.artStyle}
+                        >
+                          <option value="">all art styles</option>
+                          {archiveArtStyleOptions.map((style) => (
+                            <option key={style.id} value={style.id}>
+                              {style.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <details className="archive-filter-details">
+                        <summary>
+                          Variant filters
+                          <span>
+                            {archiveMeta.filtered}/{archiveMeta.total}
+                          </span>
+                        </summary>
+                        <div className="archive-variant-filters">
+                          {ARCHIVE_FILTER_CATEGORIES.map((category) => (
+                            <label key={category}>
+                              <span>{ARCHIVE_FILTER_LABELS[category]}</span>
+                              <select
+                                onChange={(event) =>
+                                  setArchiveFilters((current) => ({
+                                    ...current,
+                                    variants: {
+                                      ...current.variants,
+                                      [category]: event.target
+                                        .value as ArchiveFilterMode,
+                                    },
+                                  }))
+                                }
+                                value={
+                                  normalizedArchiveFilters.variants[category]
+                                }
+                              >
+                                <option value="any">Any</option>
+                                <option value="only">Only</option>
+                                <option value="exclude">Exclude</option>
+                              </select>
+                            </label>
+                          ))}
+                          <button
+                            className="archive-clear-filters"
+                            onClick={() =>
+                              setArchiveFilters(getDefaultArchiveBrowseFilters())
+                            }
+                            type="button"
                           >
-                            <span
-                              aria-label={`${progress.archived} of ${progress.total} archive properties collected`}
-                              className="archive-property-progress"
-                              role="img"
+                            Clear filters
+                          </button>
+                        </div>
+                      </details>
+                    </div>
+                    {archiveBrowse.error ? (
+                      <p role="alert">
+                        {archiveBrowse.error}{" "}
+                        <button onClick={archiveBrowse.retry} type="button">Retry</button>
+                      </p>
+                    ) : null}
+                    {filteredArchiveEntries.length === 0 ? (
+                      <p className="empty-state">No archive entries match.</p>
+                    ) : (
+                      <div className="archive-artwork-grid">
+                        {filteredArchiveEntries.map(
+                          ({ archive, complete, progress }) => (
+                            <OfferThumbnail
+                              aria-label={`Open archive entry for ${archive.artwork.title} by ${archive.artwork.artist}, ${progress.archived} of ${progress.total} properties discovered`}
+                              className="archive-artwork-thumbnail"
+                              data-complete={complete ? "true" : undefined}
+                              data-rarity={archive.artwork.rarity}
+                              key={archive._id}
+                              onClick={() => setArchiveEntryDetails(archive)}
+                              tier={getOfferRevealTier({
+                                artwork: archive.artwork,
+                              })}
+                              title={`${archive.artwork.title} by ${archive.artwork.artist}`}
+                              type="button"
+                              unrevealed={false}
                             >
-                              <i aria-hidden="true" className="fa fa-archive" />
-                              {progress.archived}/{progress.total}
-                            </span>
-                          </ArtworkThumbnail>
-                        </OfferThumbnail>
-                      ),
+                              <ArtworkThumbnail
+                                adjustment={getArtworkThumbnailAdjustment(archive.artwork)}
+                                alt=""
+                                artworkId={archive.artwork_id}
+                                image={archive.artwork.image}
+                                size={82}
+                              >
+                                <span
+                                  aria-label={`${progress.archived} of ${progress.total} archive properties collected`}
+                                  className="archive-property-progress"
+                                  role="img"
+                                >
+                                  <i aria-hidden="true" className="fa fa-archive" />
+                                  {progress.archived}/{progress.total}
+                                </span>
+                              </ArtworkThumbnail>
+                            </OfferThumbnail>
+                          ),
+                        )}
+                      </div>
                     )}
-                  </div>
+                    <DashboardPagination
+                      resource="archives"
+                      page={archiveMeta.page}
+                      pageSize={archiveMeta.pageSize}
+                      total={archiveMeta.filtered}
+                      loading={archiveBrowse.loading}
+                      onPageChange={archiveBrowse.setPage}
+                    />
+                  </>
                 )}
-              </>
-            )}
+              </div>
+              <ArchiveDiscoveries discoveries={archiveDiscoveries.recent} onOpenEntry={openArchiveDiscovery} />
+              <ArchiveLeaderboard playerId={playerId} refreshKey={archiveDiscoveries.latestId} />
+            </div>
           </section>
         ) : null}
 
@@ -5110,6 +5023,7 @@ export default function GameDashboard({
                       ...nextItem,
                       artwork: current.artwork,
                       card_renderer: rendererId,
+                      original_style: false,
                     }
                   : current,
               );
@@ -5120,25 +5034,6 @@ export default function GameDashboard({
               galleryArtStyleItem.artwork_id,
             )}
             styleInventory={player.cardStyleInventory}
-          />
-        ) : null}
-        {archiveConfirmationItem ? (
-          <ArchiveConfirmationDialog
-            item={archiveConfirmationItem}
-            onCancel={() => setArchiveConfirmationItem(null)}
-            onConfirm={() =>
-              act(
-                `/api/play/items/${archiveConfirmationItem._id}/archive`,
-              )
-            }
-            purchaseAmount={
-              archiveConfirmationItem.status === "for_sale"
-                ? Math.floor(
-                    archiveConfirmationItem.values.dealer *
-                      dealerPriceMultiplier,
-                  )
-                : 0
-            }
           />
         ) : null}
         {valuableItemConfirmation ? (
@@ -5184,6 +5079,7 @@ export default function GameDashboard({
         {forgeryDialogInitialArchiveId !== undefined ? (
           <ForgeryDialog
             archives={archives}
+            archiveTotal={archiveMeta.total}
             initialArchiveId={forgeryDialogInitialArchiveId}
             inventoryFull={inventoryFull}
             pricing={forgePricing}
@@ -6274,6 +6170,7 @@ function LootBulkActionsPanel({
   onAction,
   pending,
   purchaseCost,
+  resaleProceeds,
   totalValue,
 }: {
   availability: Record<LootBulkAction, CollectionBulkAvailability>;
@@ -6282,6 +6179,7 @@ function LootBulkActionsPanel({
   onAction: (action: LootBulkAction) => void;
   pending: boolean;
   purchaseCost: number;
+  resaleProceeds: number;
   totalValue: number;
 }) {
   const actionSets: Record<
@@ -6318,12 +6216,6 @@ function LootBulkActionsPanel({
         label: "Send to Historian",
         destructive: true,
       },
-      {
-        action: "archive",
-        icon: "fa-archive",
-        label: "Archive",
-        destructive: true,
-      },
     ],
     "for-sale": [
       { action: "acquire", icon: "fa-shopping-cart", label: "Purchase" },
@@ -6351,9 +6243,9 @@ function LootBulkActionsPanel({
         destructive: true,
       },
       {
-        action: "archive",
-        icon: "fa-archive",
-        label: "Purchase and archive",
+        action: "resell",
+        icon: "fa-usd",
+        label: "Purchase and sell immediately",
         destructive: true,
       },
     ],
@@ -6394,6 +6286,18 @@ function LootBulkActionsPanel({
             <dt>Purchase cost</dt>
             <dd>${purchaseCost.toLocaleString()}</dd>
           </div>
+          {category === "for-sale" ? (
+            <>
+              <div>
+                <dt>Immediate resale proceeds</dt>
+                <dd>${resaleProceeds.toLocaleString()}</dd>
+              </div>
+              <div>
+                <dt>Resale net {resaleProceeds < purchaseCost ? "loss" : "gain"}</dt>
+                <dd>${Math.abs(resaleProceeds - purchaseCost).toLocaleString()}</dd>
+              </div>
+            </>
+          ) : null}
         </dl>
         <p>
           Click a thumbnail to make it the only selection. Ctrl-click or press
@@ -6473,12 +6377,6 @@ function CollectionBulkActionsPanel({
       action: "historian",
       icon: "fa-museum",
       label: "Send to Historian",
-      destructive: true,
-    },
-    {
-      action: "archive",
-      icon: "fa-archive",
-      label: "Archive",
       destructive: true,
     },
     {
@@ -6567,6 +6465,8 @@ function getLootBulkState({
   availableInventorySlots,
   bankBalance,
   dealerPriceMultiplier,
+  directSaleMultiplier = 1,
+  questSaleMultiplier = 1,
   bulkSaleProtections,
   offerRevealThresholds = DEFAULT_OFFER_REVEAL_THRESHOLDS,
   quests,
@@ -6575,6 +6475,8 @@ function getLootBulkState({
   availableInventorySlots: number;
   bankBalance: number;
   dealerPriceMultiplier: number;
+  directSaleMultiplier?: number;
+  questSaleMultiplier?: number;
   bulkSaleProtections?: BulkSaleProtections;
   offerRevealThresholds?: OfferRevealThresholds;
   quests: readonly ArtHistorianQuestView[];
@@ -6593,7 +6495,7 @@ function getLootBulkState({
   if (selectedItems.some((item) => !isRevealedForBulkAction(item, offerRevealThresholds))) {
     return {
       availability: Object.fromEntries(
-        ["archive", "acquire", "donate", "remove", "historian", "purchase-donate", "collector-sale"]
+        ["resell", "acquire", "donate", "remove", "historian", "purchase-donate", "collector-sale"]
           .map((action) => [action, unavailable("Reveal every selected item before using bulk actions.")]),
       ) as Record<LootBulkAction, CollectionBulkAvailability>,
       historianQuestByItemId: new Map(),
@@ -6636,26 +6538,24 @@ function getLootBulkState({
     );
   }
 
-  let archive = privateAuctionEntry
-    ? unavailable("Limited-access auction items cannot be archived.")
-    : available();
-  const archiveInvalid = selectedItems.find(
-    (item) => item.archivePermission?.allowed !== true,
+  const resaleInvalid = selectedEntries.find((entry) =>
+    entry.auction || entry.item.status !== "for_sale" ||
+    !getItemDisposalPermission(entry.item, "sell").allowed,
   );
-  if (archive.allowed && archiveInvalid) {
-    archive = unavailable(
-      archiveInvalid.archivePermission?.reason ??
-        `${archiveInvalid.artwork.title} cannot be archived.`,
-    );
-  }
-  if (
-    archive.allowed &&
-    purchaseRequirements.totalCost > bankBalance
-  ) {
-    archive = unavailable(
-      "You do not have enough money to purchase and archive every selected offer.",
-    );
-  }
+  const questTargetIds = new Set(quests.flatMap(getUnfulfilledHistorianTargetIds));
+  let resaleBudget = bankBalance;
+  const lacksResaleFunds = selectedItems.some((item) => {
+    const purchaseCost = Math.floor(item.values.dealer * dealerPriceMultiplier);
+    if (purchaseCost > resaleBudget) return true;
+    const questMultiplier = questTargetIds.has(item.artwork_id) ? questSaleMultiplier : 1;
+    resaleBudget += Math.floor(item.values.sell * directSaleMultiplier * questMultiplier) - purchaseCost;
+    return false;
+  });
+  const resell = resaleInvalid
+    ? unavailable(getItemDisposalPermission(resaleInvalid.item, "sell").reason ?? "Only dealer offers can be purchased and resold.")
+    : lacksResaleFunds
+        ? unavailable("You need the full purchase price upfront for every selected offer.")
+        : available();
 
   const donateInvalid = selectedEntries.find(
     (entry) =>
@@ -6733,7 +6633,7 @@ function getLootBulkState({
 
   return {
     availability: {
-      archive: archive.allowed ? bulkProtection ?? archive : archive,
+      resell: resell.allowed ? bulkProtection ?? resell : resell,
       acquire,
       donate: donate.allowed ? bulkProtection ?? donate : donate,
       remove: remove.allowed ? bulkProtection ?? remove : remove,
@@ -6778,7 +6678,7 @@ function getCollectionBulkState({
   if (selectedItems.some((item) => !isRevealedForBulkAction(item, offerRevealThresholds))) {
     return {
       availability: Object.fromEntries(
-        ["display", "take-down", "set-gallery", "tag", "collector-sale", "repair", "sell", "historian", "archive", "donate"]
+        ["display", "take-down", "set-gallery", "tag", "collector-sale", "repair", "sell", "historian", "donate"]
           .map((action) => [action, unavailable("Reveal every selected item before using bulk actions.")]),
       ) as Record<CollectionBulkAction, CollectionBulkAvailability>,
       historianQuestByItemId: new Map(),
@@ -6786,9 +6686,6 @@ function getCollectionBulkState({
   }
   const bulkProtection = bulkSaleProtections ? selectedItems.map((item) => getBulkItemProtection({
     ...item,
-    archivePermission: item.archivePermission ?? getArchivePermission(
-      item, item.archivedCategories ?? [], item.archivedArtStyles ?? [],
-    ),
     unsubmittedQuestTarget: quests.some((quest) =>
       getUnfulfilledHistorianTargetIds(quest).includes(item.artwork_id)),
   }, bulkSaleProtections, offerRevealThresholds)).find((permission) => !permission.allowed) : undefined;
@@ -6906,41 +6803,6 @@ function getCollectionBulkState({
     );
   }
 
-  let archive = available();
-  if (duplicateArtworkId) {
-    archive = unavailable(
-      "Bulk archive supports only one copy of each artwork.",
-    );
-  } else {
-    const archiveInvalid = selectedItems.find((item) => {
-      if (!["claimed", "displayed"].includes(item.status)) return true;
-      const permission =
-        item.archivePermission ??
-        getArchivePermission(
-          item,
-          item.archivedCategories ?? [],
-          item.archivedArtStyles ?? [],
-        );
-      return !permission.allowed;
-    });
-    if (archiveInvalid) {
-      const permission =
-        archiveInvalid.archivePermission ??
-        getArchivePermission(
-          archiveInvalid,
-          archiveInvalid.archivedCategories ?? [],
-          archiveInvalid.archivedArtStyles ?? [],
-        );
-      archive = unavailable(
-        !["claimed", "displayed"].includes(archiveInvalid.status)
-          ? `${archiveInvalid.artwork.title} must be in your collection before archiving.`
-          : permission.allowed
-            ? `${archiveInvalid.artwork.title} cannot be archived.`
-            : permission.reason,
-      );
-    }
-  }
-
   const historianAssignment = assignHistorianQuests(selectedItems, quests);
 
   return {
@@ -6955,7 +6817,6 @@ function getCollectionBulkState({
       historian: historianAssignment.reason
         ? unavailable(historianAssignment.reason)
         : available(),
-      archive: archive.allowed ? bulkProtection ?? archive : archive,
       donate,
     },
     historianQuestByItemId: historianAssignment.questByItemId,
@@ -7022,19 +6883,19 @@ function getLootBulkConfirmationCopy(
       : "";
 
   switch (action) {
-    case "archive":
+    case "resell":
       return {
-        actionLabel: "Archive",
-        confirmLabel: "Archive selected",
+        actionLabel: "Purchase and sell immediately",
+        confirmLabel: "Purchase and sell selected",
         description:
-          `Every selected item will be permanently removed after its new modifiers, art style, and value are added to the archive. Dealer offers will be purchased first.${highRarityWarning}`,
+          `Each selected dealer offer will be purchased and sold immediately.${highRarityWarning}`,
       };
     case "donate":
       return {
         actionLabel: "Donate",
         confirmLabel: "Donate selected",
         description:
-          `Every selected unclaimed item will be permanently removed in exchange for Karma and any recoverable art styles.${highRarityWarning}`,
+          `Every selected item will be permanently donated for Karma and any recoverable art styles.${highRarityWarning}`,
       };
     case "remove":
       return {
@@ -7048,7 +6909,7 @@ function getLootBulkConfirmationCopy(
         actionLabel: "Send",
         confirmLabel: "Send selected",
         description:
-          `Each selected item will be collected or purchased, then permanently sent to one available Art Historian quest target.${highRarityWarning}`,
+          `Each selected item will be permanently sent to one available Art Historian quest target.${highRarityWarning}`,
       };
     case "purchase-donate":
       return {
@@ -7067,8 +6928,8 @@ function getLootBulkSuccessMessage(
   totalKarma: number,
 ): string {
   switch (action) {
-    case "archive":
-      return `Archived ${itemCount} selected ${itemCount === 1 ? "artwork" : "artworks"}.`;
+    case "resell":
+      return `Purchased and resold ${itemCount} selected ${itemCount === 1 ? "artwork" : "artworks"} for a net ${totalMoney < 0 ? "loss" : "gain"} of $${Math.abs(totalMoney).toLocaleString()}.`;
     case "acquire":
       return `Collected or purchased ${itemCount} selected ${itemCount === 1 ? "artwork" : "artworks"}.`;
     case "donate":
@@ -7088,7 +6949,7 @@ function isDestructiveLootBulkAction(
   action: LootBulkAction,
 ): action is LootDestructiveBulkAction {
   return [
-    "archive",
+    "resell",
     "donate",
     "remove",
     "historian",
@@ -7132,14 +6993,6 @@ function getCollectionBulkConfirmationCopy(
           `Each selected item will permanently leave your collection and fulfill one available Art Historian quest target.${highRarityWarning}`,
         destructive: true,
       };
-    case "archive":
-      return {
-        actionLabel: "Archive",
-        confirmLabel: "Archive selected",
-        description:
-          `Archiving permanently removes every selected item after adding its new modifiers, art style, and value to the archive.${highRarityWarning}`,
-        destructive: true,
-      };
     case "donate":
       return {
         actionLabel: "Donate",
@@ -7170,8 +7023,6 @@ function getCollectionBulkSuccessMessage(
       return `Sold ${itemCount} selected ${itemCount === 1 ? "artwork" : "artworks"} for $${totalMoney.toLocaleString()}.`;
     case "historian":
       return `Sent ${itemCount} selected ${itemCount === 1 ? "artwork" : "artworks"} to the Art Historian.`;
-    case "archive":
-      return `Archived ${itemCount} selected ${itemCount === 1 ? "artwork" : "artworks"}.`;
     case "donate":
       return `Donated ${itemCount} selected ${itemCount === 1 ? "artwork" : "artworks"} for ${totalKarma.toLocaleString()} Karma.`;
   }
@@ -7180,7 +7031,7 @@ function getCollectionBulkSuccessMessage(
 function isDestructiveCollectionBulkAction(
   action: CollectionBulkAction,
 ): action is CollectionDestructiveBulkAction {
-  return ["sell", "historian", "archive", "donate"].includes(action);
+  return ["sell", "historian", "donate"].includes(action);
 }
 
 function isActionDialogResult(value: unknown): value is ActionDialogResult {
@@ -7198,14 +7049,10 @@ function isActionDialogResult(value: unknown): value is ActionDialogResult {
 function ArchiveSortOptions() {
   return (
     <>
-      <option value="newest">Archived: newest first</option>
-      <option value="oldest">Archived: oldest first</option>
-      <option value="value-high">Archived value: high to low</option>
-      <option value="value-low">Archived value: low to high</option>
+      <option value="newest">Discovered: newest first</option>
+      <option value="oldest">Discovered: oldest first</option>
       <option value="progress-high">Progress: highest first</option>
       <option value="progress-low">Progress: lowest first</option>
-      <option value="count-high">Works archived: high to low</option>
-      <option value="count-low">Works archived: low to high</option>
       <option value="title">Title: A to Z</option>
       <option value="title-desc">Title: Z to A</option>
       <option value="artist">Artist: A to Z</option>

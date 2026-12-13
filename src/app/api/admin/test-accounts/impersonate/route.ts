@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 
 import { getDatabase } from "@/server/mongodb";
+import { requireLocalTestAccountApi } from "@/server/admin-api";
 import {
   PLAYER_SESSION_COOKIE,
   createPlayerSessionToken,
-  getAdminSession,
   playerSessionCookieOptions,
 } from "@/server/session";
 
@@ -21,13 +21,8 @@ type TestPlayer = {
 };
 
 export async function POST(request: Request) {
-  const admin = await getAdminSession();
-  if (!admin) {
-    return NextResponse.json(
-      { error: "Administrator authentication is required." },
-      { status: 401 },
-    );
-  }
+  const auth = await requireLocalTestAccountApi();
+  if (!auth.ok) return auth.response;
 
   const body = (await request.json()) as ImpersonationRequest;
   if (typeof body.playerId !== "string" || body.playerId.length === 0) {
@@ -57,7 +52,7 @@ export async function POST(request: Request) {
       $set: {
         "profile.last_login": now,
         last_impersonated_at: now,
-        last_impersonated_by: admin.email,
+        last_impersonated_by: auth.session.email,
       },
     },
   );

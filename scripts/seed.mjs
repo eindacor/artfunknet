@@ -3,6 +3,7 @@ import { createHash, randomBytes, scryptSync } from "node:crypto";
 import path from "node:path";
 
 import { MongoClient, ServerApiVersion } from "mongodb";
+import { isLocalDevelopment } from "../src/server/local-development.ts";
 
 import {
   createArtworkSubmission,
@@ -15,6 +16,8 @@ import {
 } from "./legendary-attribute-data.mjs";
 import {
   migrateArtworkEffects,
+  migrateAutomaticArchives,
+  migrateLegacyArchiveCompensation,
   migrateMasterpieceFlavorTexts,
   migrateHallOfFameAndPlaythroughStorage,
 } from "./database-migrations.mjs";
@@ -51,7 +54,7 @@ try {
   });
   const database = client.db(databaseName);
 
-  await runSeedStep("archives.migrate", () => migrateArtworkArchives(database));
+  await runSeedStep("archives.compensate", () => migrateLegacyArchiveCompensation(database));
   await runSeedStep("indexes.create", () => createIndexes(database));
   await runSeedStep("hall_of_fame_and_history.migrate", () =>
     migrateHallOfFameAndPlaythroughStorage(database),
@@ -89,6 +92,7 @@ try {
     seedArtworkSubmissions(database),
   );
   await runSeedStep("items.migrate", () => migrateItems(database));
+  await runSeedStep("archives.migrate", () => migrateAutomaticArchives(database));
 
   console.log(`Seeded database: ${databaseName}`);
   console.log(`Admin account seeded: ${adminSeeded ? "yes" : "no"}`);
@@ -286,112 +290,6 @@ async function createIndexes(database) {
     .createIndex({ item_id: 1 }, { unique: true });
 }
 
-async function migrateArtworkArchives(database) {
-  const archivedItems = await database
-    .collection("items")
-    .find({ status: "archived" })
-    .toArray();
-  archivedItems.sort(
-    (left, right) =>
-      getLegacyArchiveTime(left).localeCompare(getLegacyArchiveTime(right)) ||
-      String(left._id).localeCompare(String(right._id)),
-  );
-  for (const item of archivedItems) {
-    const archivedAt = getLegacyArchiveTime(item);
-    const entry = {
-      source_item_id: item._id,
-      modifiers: getArchiveCategories(item),
-      art_style: item.card_renderer ?? "museum",
-      value: item.values?.actual ?? 0,
-      archived_at: archivedAt,
-    };
-    const collection = database.collection("player_artwork_archives");
-    const filter = {
-      _id: `${item.owner}:${item.artwork_id}`,
-      "entries.source_item_id": { $ne: item._id },
-    };
-    const update = {
-      $setOnInsert: {
-        owner: item.owner,
-        artwork_id: item.artwork_id,
-        created_at: archivedAt,
-      },
-      $set: { updated_at: archivedAt },
-      $push: { entries: entry },
-      $inc: {
-        archived_count: 1,
-        combined_value: entry.value,
-      },
-    };
-    try {
-      await collection.updateOne(filter, update, { upsert: true });
-    } catch (error) {
-      if (error?.code !== 11000) throw error;
-      const retry = await collection.updateOne(filter, update);
-      if (retry.modifiedCount !== 1) {
-        const existing = await collection.findOne({
-          _id: `${item.owner}:${item.artwork_id}`,
-          "entries.source_item_id": item._id,
-        });
-        if (!existing) throw error;
-      }
-    }
-    const removed = await database.collection("items").deleteOne({
-      _id: item._id,
-      status: "archived",
-    });
-    if (removed.deletedCount !== 1) {
-      throw new Error(
-        `Unable to remove migrated archive item ${item._id}.`,
-      );
-    }
-  }
-  await normalizeArchiveRecords(database);
-}
-
-async function normalizeArchiveRecords(database) {
-  const collection = database.collection("player_artwork_archives");
-  const archives = await collection.find({}).toArray();
-  for (const archive of archives) {
-    if (archive.entries.length === 0) {
-      await collection.deleteOne({ _id: archive._id });
-      continue;
-    }
-    const timestamps = archive.entries
-      .map((entry) => entry.archived_at)
-      .sort();
-    await collection.updateOne(
-      { _id: archive._id },
-      {
-        $set: {
-          archived_count: archive.entries.length,
-          combined_value: archive.entries.reduce(
-            (total, entry) => total + entry.value,
-            0,
-          ),
-          created_at: timestamps[0],
-          updated_at: timestamps[timestamps.length - 1],
-        },
-      },
-    );
-  }
-}
-
-function getLegacyArchiveTime(item) {
-  return item.time_archived ?? item.date_received ?? item.date_created;
-}
-
-function getArchiveCategories(item) {
-  const categories = [];
-  if (item.mint) categories.push("mint");
-  if (item.foil) categories.push("foil");
-  if (item.unlocked) categories.push("unlocked");
-  if (item.seasonal) categories.push("seasonal");
-  if (item.vintage) categories.push("vintage");
-  if (item.lottery > 0) categories.push("lottery");
-  return categories.length > 0 ? categories : ["standard"];
-}
-
 async function seedAdmin(database) {
   const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD;
@@ -473,6 +371,7 @@ async function seedPlayer(database) {
           screen_name: screenName,
           active: true,
           bank_balance: 100_000,
+          archive_variant_count: 0,
           card_style_consumables: {},
           daily_crate: { time_zone: null, last_claimed_at: null },
           level: 0,
@@ -600,6 +499,7 @@ async function seedPlayer(database) {
 }
 
 async function seedTestPlayers(database) {
+  if (!isLocalDevelopment()) return 0;
   const sourceEmail = process.env.PLAYER_EMAIL?.trim().toLowerCase();
   if (!sourceEmail) return 0;
 
@@ -625,6 +525,7 @@ async function seedTestPlayers(database) {
       .slice(0, 24);
     const profile = structuredClone(sourcePlayer.profile);
     profile.screen_name = screenName;
+    profile.archive_variant_count = 0;
     profile.last_login = nowIso;
     profile.last_logout = nowIso;
     profile.last_activity = nowIso;
@@ -1173,6 +1074,9 @@ function normalizeLegendaryPair(attributeIds) {
 }
 
 function getLegendaryEffectTitle(code) {
+  if (code === "UNCLAIMED_ITEM_SELL_BONUS") {
+    return "Artwork Sale Bonus";
+  }
   if (code === "QUEST_COMLETION_CONDITION_BONUS") {
     return "Quest Completion Condition Bonus";
   }

@@ -1,4 +1,5 @@
 import { getDatabase } from "@/server/mongodb";
+import { isLocalDevelopment } from "@/server/local-development";
 
 import TestAccountList, { type TestAccountView } from "./test-account-list";
 
@@ -20,6 +21,9 @@ type TestPlayer = {
 export const dynamic = "force-dynamic";
 
 export default async function TestPlayersAdminPage() {
+  if (!isLocalDevelopment()) {
+    return <main className="admin-tools"><h1>Test players</h1><p>Test accounts are only available in local development.</p></main>;
+  }
   const database = await getDatabase();
   const testPlayers = await database
     .collection<TestPlayer>("players")

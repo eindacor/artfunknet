@@ -20,6 +20,19 @@ const validWeights = {
   masterpiece: 0.1,
 };
 
+test("recent discovery limits validate positive whole counts and persist without conversion", () => {
+  for (const defaults of [DEFAULT_ACTUAL_GAMEPLAY_CONFIG, DEFAULT_DEBUG_GAMEPLAY_CONFIG]) {
+    for (const archiveDiscoveryLimit of [1, 20, 50, 250]) {
+      const result = validateGameplayConfig({ ...defaults, archiveDiscoveryLimit });
+      assert.ok(result.ok);
+      assert.equal(toStoredGameplayConfig(result.value).archive_discovery_limit, archiveDiscoveryLimit);
+    }
+    for (const archiveDiscoveryLimit of [-1, 0, 1.5, NaN, Infinity, undefined, null, "", Number.MAX_SAFE_INTEGER]) {
+      assert.equal(validateGameplayConfig({ ...defaults, archiveDiscoveryLimit }).ok, false);
+    }
+  }
+});
+
 test("gallery overview distance validates centimeters and preserves them in storage", () => {
   for (const defaults of [DEFAULT_ACTUAL_GAMEPLAY_CONFIG, DEFAULT_DEBUG_GAMEPLAY_CONFIG]) {
     for (const galleryOverviewDistanceCm of [50, 600, 1250, 10_000]) {

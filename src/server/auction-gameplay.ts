@@ -57,9 +57,10 @@ import {
 import {
   getArchiveRecordArtStyles,
   getArchiveRecordModifiers,
+  getArchiveAcquisitionUpdate,
   type PlayerArtworkArchive,
 } from "./archive-gameplay.ts";
-import { getPlayerFacingArchivePermission } from "./item-permissions.ts";
+import { registerCollectedItem } from "./archive-registration.ts";
 import {
   LIVE_AUCTION_STATE_ID,
   type LiveAuctionState,
@@ -1092,8 +1093,9 @@ export async function settleAuction(
           status: "claimed",
           tags: [],
           date_received: now,
+          ...getArchiveAcquisitionUpdate(auctionItem),
           "authenticity.identified":
-            auction.seller_id === null || Boolean(authenticationEffect),
+            Boolean(authenticationEffect),
           "authenticity.fee": auction.current_bid,
           "authenticity.liability_pending": auction.seller_id !== null,
         },
@@ -1262,6 +1264,7 @@ export async function settleAuction(
       status: "claimed",
     });
     if (winner && settledItem) {
+      await registerCollectedItem(database, settledItem);
       await checkItemForHallOfFameStatus(
         database,
         settledItem,
@@ -1706,11 +1709,6 @@ export async function getAuctionViews(
         ...auction,
         item: {
           ...visibleItem,
-          archivePermission: getPlayerFacingArchivePermission(
-            visibleItem,
-            archivedCategories,
-            archivedArtStyles,
-          ),
           archivedCategories,
           archivedArtStyles,
         },

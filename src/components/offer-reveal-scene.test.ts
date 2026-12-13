@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { SpotLight } from "three";
+import { runInNewContext } from "node:vm";
+import { MathUtils, PerspectiveCamera, SpotLight, Vector3 } from "three";
+import ts from "typescript";
 
 import { DEFAULT_GALLERY_FINISHES } from "../server/gallery-finishes.ts";
 import { configureGalleryShadows } from "./gallery-lighting.ts";
-import { toGalleryUnits } from "./gallery-layout.ts";
+import {
+  GALLERY_FIELD_OF_VIEW,
+  GALLERY_FRAME_FRONT_Z,
+  GALLERY_SCENE_SCALE,
+  getGalleryCameraFraming,
+  toGalleryUnits,
+} from "./gallery-layout.ts";
 import { createOfferRevealLayout, getRoomRevealProgress } from "./offer-reveal-scene.ts";
 
 const reveal = { id: "reveal", artworkId: "main", width: 80, height: 120 };
@@ -75,6 +84,52 @@ test("reveal galleries use configured heights without changing artwork geometry"
   assert.equal(layout.paintings[0].y, 1.65);
   assert.equal(layout.paintings[0].height, 1.2);
   assert.ok(layout.height > layout.cameraHeight);
+});
+
+test("the reveal camera centers the artwork throughout the approach, pullback, skip and viewport changes", async () => {
+  const source = ts.createSourceFile("offer-reveal-scene.ts",
+    await readFile(new URL("./offer-reveal-scene.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const mount = source.statements.find(statement =>
+    ts.isFunctionDeclaration(statement) && statement.name?.text === "mountOfferRevealScene",
+  ) as ts.FunctionDeclaration;
+  const render = mount.body!.statements.find(statement =>
+    ts.isFunctionDeclaration(statement) && statement.name?.text === "render",
+  )!;
+  const code = ts.transpileModule(`${render.getText(source)}\nrender(time);`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  for (const artwork of [reveal, { ...reveal, width: 600, height: 80 }, { ...reveal, height: 500 }]) {
+    for (const settings of [{}, { cameraHeightCm: 175, artworkCenterHeightCm: 110 }]) {
+      const layout = createOfferRevealLayout(artwork, companions, DEFAULT_GALLERY_FINISHES, settings);
+      const painting = layout.paintings[0];
+      const artworkZ = GALLERY_FRAME_FRONT_Z - toGalleryUnits(0.005);
+      const center = new Vector3(painting.x, painting.y, artworkZ);
+      for (const [width, height] of [[320, 640], [800, 800], [1200, 480]]) {
+        const camera = new PerspectiveCamera(GALLERY_FIELD_OF_VIEW, width / height, 0.05, 1000);
+        const finalZ = getGalleryCameraFraming(painting, camera.aspect, width, layout.cameraHeight).z;
+        for (const [time, imageReadyAt, skippedAt, reducedMotion] of [
+          [0, 0, null, false], [10000, 0, null, false], [14000, 0, null, false],
+          [17250, 0, null, false], [20500, 0, null, false],
+          [16000, Infinity, null, false], [3000, 0, 3000, false], [0, 0, 0, true],
+        ] as const) {
+          runInNewContext(code, {
+            THREE: { MathUtils }, GALLERY_SCENE_SCALE, getRoomRevealProgress, toGalleryUnits,
+            layout, painting, camera, artworkZ, finalZ, startZ: finalZ + toGalleryUnits(8),
+            time, imageReadyAt, skippedAt, reducedMotion: { matches: reducedMotion },
+            animation: 0, disposed: false, started: 0,
+            scene: {}, lights: [], rarityLights: [], brightness: 1,
+            hemisphere: { intensity: 0 }, fog: { density: 0 },
+            renderer: { render() { camera.updateMatrixWorld(); } },
+            publish() {}, invalidate() {},
+          });
+          const projected = center.clone().project(camera);
+          assert.ok(Math.abs(projected.x) < 1e-10 && Math.abs(projected.y) < 1e-10,
+            `Art ${artwork.width}x${artwork.height} must stay centered at ${time}ms in ${width}x${height}`);
+          assert.equal(camera.position.y, layout.cameraHeight, "Aiming at the artwork preserves the configured eye height");
+        }
+      }
+    }
+  }
 });
 
 test("empty, single and even companion groups remain centered and exclude duplicate item IDs", () => {

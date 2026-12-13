@@ -16,6 +16,9 @@ import * as itemDropChance from "./item-drop-chance.ts";
 import * as playerAccount from "./player-account.ts";
 import * as snapshots from "./playthrough-snapshots.ts";
 import * as startingInventory from "./starting-inventory.ts";
+import * as archiveRegistration from "./archive-registration.ts";
+import { registerSeenArchiveItems } from "./archive-seen.ts";
+import * as archiveGameplay from "./archive-gameplay.ts";
 import * as supporterStatus from "./supporter-status.ts";
 import * as vintage from "./vintage-gameplay.ts";
 import { setupTestDb, STARTING_INVENTORY_TEST_OPTIONS } from "./test-utils/db-setup.ts";
@@ -29,7 +32,7 @@ async function loadRoute(relative: string, dependencies: Record<string, unknown>
   return runInNewContext(`${ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText}\nexports`, {
-    exports: {}, Date, console: { error() {} },
+    exports: {}, Date, Math, console: { error() {} },
     require: (name: string) => {
       assert.ok(name in dependencies, `Unexpected dependency: ${name}`);
       return dependencies[name];
@@ -76,6 +79,8 @@ async function vintageRoute(
     "@/server/player-api": { requirePlayerApi: async () => ({ ok: true, session: { playerId: "owner" } }) },
     "@/server/playthrough-snapshots": snapshots,
     "@/server/starting-inventory": startingInventory,
+    "@/server/archive-registration": archiveRegistration,
+    "@/server/archive-gameplay": archiveGameplay,
     "@/server/supporter-status": supporterStatus,
     "@/server/vintage-gameplay": vintage,
   });
@@ -92,10 +97,12 @@ async function seedEra(database: Db) {
       foil: 0, mint: 0, unlocked: 0, cardStyle: 0, misprint: 0,
     },
   });
+  const seenAt = new Date();
+  await registerSeenArchiveItems(database, "owner", items.map((item) => item._id), seenAt);
   await database.collection<gameplay.GameItem>("items").updateOne({ _id: items[0]._id }, { $set: { original: true } });
   await database.collection<gameplay.GameItem>("items").updateOne({ _id: items[1]._id }, { $set: { vintage: true } });
   await database.collection<{ _id: string }>("quests").insertOne({ _id: "old-quest", owner_id: "owner" });
-  return items;
+  return items.map((item) => ({ ...item, archive_seen_at: seenAt.toISOString() }));
 }
 
 const eraRequest = (items: gameplay.GameItem[]) => new Request("http://localhost/api/play/vintage", {
@@ -182,9 +189,11 @@ test("new players and new eras receive the same randomized six-item starting col
     assert.equal(await database.collection("items").countDocuments(), 0);
   });
 
-  await t.test("a new era adds six fresh items while retaining originals and vintage works, without repeat grants", async () => {
+  await t.test("a new era registers the converted Vintage variant without recounting it and grants starting items once", async t => {
     const database = client.db("starter-era-success");
     const previous = await seedEra(database);
+    await archiveRegistration.registerCollectedItem(database, previous[2]);
+    t.mock.method(Math, "random", () => 0);
     const route = await vintageRoute(database);
     const response = await route.POST(eraRequest(previous));
     assert.equal(response.status, 200);
@@ -194,6 +203,22 @@ test("new players and new eras receive the same randomized six-item starting col
     assert.equal(retained.length, 3);
     assert.equal(retained.filter(item => item.original).length, 1);
     assert.equal(retained.filter(item => item.vintage).length, 2);
+    const archive = await database.collection<archiveGameplay.PlayerArtworkArchive>("player_artwork_archives")
+      .findOne({ owner: "owner", artwork_id: previous[2].artwork_id });
+    assert.deepEqual(archive?.modifiers, ["standard", "vintage"]);
+    assert.equal("entries" in archive!, false);
+    assert.equal((await database.collection<gameplay.GameItem>("items").findOne({ _id: previous[2]._id }))?.archive_registration_pending, false);
+    const allArchives = await database.collection<archiveGameplay.PlayerArtworkArchive>("player_artwork_archives")
+      .find({ owner: "owner" }).toArray();
+    assert.equal(allArchives.length, new Set(previous.map((item) => item.artwork_id)).size,
+      "previously seen discoveries persist, but new starting items wait until their thumbnails are viewed");
+    const starting = await database.collection<gameplay.GameItem>("items")
+      .find({ owner: "owner", source: "starting inventory" }).toArray();
+    await registerSeenArchiveItems(database, "owner", starting.map((item) => item._id));
+    const afterStarting = await database.collection<archiveGameplay.PlayerArtworkArchive>("player_artwork_archives")
+      .find({ owner: "owner" }).toArray();
+    assert.equal(afterStarting.length, new Set([...previous, ...starting].map((item) => item.artwork_id)).size);
+    assert.ok(afterStarting.every((archive) => !("entries" in archive)));
     const player = await database.collection<{ _id: string; profile: Record<string, unknown> }>("players").findOne({ _id: "owner" });
     assert.equal(player?.profile.level, 0);
     assert.equal(player?.profile.bank_balance, vintage.VINTAGE_STARTING_BALANCE);
@@ -207,14 +232,18 @@ test("new players and new eras receive the same randomized six-item starting col
     await t.test(`an era ${failure} failure restores the old collection and removes new starting items`, async t => {
       const database = client.db(`starter-era-failure-${failure.replaceAll(" ", "-")}`);
       const previous = await seedEra(database);
+      await archiveRegistration.registerCollectedItem(database, previous[2]);
       const before = await database.collection<gameplay.GameItem>("items").find({}).sort({ _id: 1 }).toArray();
+      const archiveBefore = await database.collection("player_artwork_archives").find({}).toArray();
       if (failure === "generation") {
         await database.collection<gameplay.Artwork>("artworks").updateOne({ _id: "starter-uncommon" }, { $set: { active: false } });
       } else {
         const updateOne = Collection.prototype.updateOne;
-        t.mock.method(Collection.prototype, "updateOne", function (this: Collection, ...args: Parameters<Collection["updateOne"]>) {
+        t.mock.method(Collection.prototype, "updateOne", async function (this: Collection, ...args: Parameters<Collection["updateOne"]>) {
           if (this.collectionName === "players" && args[1].$set?.["profile.level"] === 0) {
-            return Promise.reject(new Error("Injected profile reset failure"));
+            await archiveRegistration.registerPendingArchiveItems(database, "owner");
+            await registerSeenArchiveItems(database, "owner", [previous[2]._id]);
+            throw new Error("Injected profile reset failure");
           }
           return updateOne.apply(this, args);
         });
@@ -223,6 +252,7 @@ test("new players and new eras receive the same randomized six-item starting col
       assert.equal((await (await vintageRoute(database, transfer)).POST(eraRequest(previous))).status, 500);
       if (failure === "generation") assert.equal(transfer.mock.callCount(), 0, "Generation must succeed before removing or transferring the old collection");
       assert.deepEqual(await database.collection<gameplay.GameItem>("items").find({}).sort({ _id: 1 }).toArray(), before);
+      assert.deepEqual(await database.collection("player_artwork_archives").find({}).toArray(), archiveBefore);
       const player = await database.collection<{ _id: string; profile: Record<string, unknown> }>("players").findOne({ _id: "owner" });
       assert.equal(player?.profile.level, 50);
       assert.equal(player?.profile.bank_balance, 987654);

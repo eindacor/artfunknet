@@ -208,6 +208,7 @@ export async function processAuctioneerInteraction(
         debug: settings.debugEnabled,
         useRawRarityMap: true,
         source: "private auction",
+        discoveryPlayerId: player._id,
         status: "auctioned",
       },
     );

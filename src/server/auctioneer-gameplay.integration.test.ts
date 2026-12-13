@@ -9,6 +9,8 @@ import {
   processAuctioneerInteraction,
 } from "./auctioneer-gameplay.ts";
 import type { GameItem } from "./gameplay.ts";
+import type { PlayerArtworkArchive } from "./archive-gameplay.ts";
+import { registerSeenArchiveItems } from "./archive-seen.ts";
 import type { LegendaryAttribute } from "./legendary-attributes.ts";
 import { ART_DONOR_ATTRIBUTE_ID, AUCTIONEER_ATTRIBUTE_ID } from "./legendary-attributes.ts";
 import type { GalleryNpc } from "./npc-gameplay.ts";
@@ -102,6 +104,20 @@ test("featured Auctioneers use own-gallery effects and require a live Donor in t
     assert.equal(result.interaction.auctionCount, 4 + (ownBenefits ? 1 : 0) + (scenario.paired ? 2 : 0),
       JSON.stringify(scenario));
     assert.equal(result.priceMultiplier, 4);
+    assert.equal(await db.collection("player_artwork_archives").countDocuments({ owner: "player" }), 0);
+    await db.collection<GameItem>("items").updateMany(
+      { _id: { $in: result.auctions.map((auction) => auction.item_id) } }, { $set: { revealed: true } },
+    );
+    await registerSeenArchiveItems(db, "player", result.auctions.map((auction) => auction.item_id));
+    const discovered = await db.collection<PlayerArtworkArchive>("player_artwork_archives")
+      .find({ owner: "player" }).toArray();
+    const lots = await db.collection<GameItem>("items")
+      .find({ _id: { $in: result.auctions.map((auction) => auction.item_id) } }).toArray();
+    for (const auction of result.auctions) {
+      assert.ok(discovered.some((archive) => archive.artwork_id === lots.find((item) => item._id === auction.item_id)?.artwork_id &&
+        archive.modifiers.includes("standard")),
+        "viewing the revealed lot registers it without requiring a bid");
+    }
     assert.equal(new Date(result.interaction.expiration).getTime() - now.getTime(), (ownBenefits ? 37 : 15) * 60_000);
     for (const auction of result.auctions) {
       assert.equal(auction.buy_now, ownBenefits ? Math.ceil(auction.starting_bid * 1.1) : null);

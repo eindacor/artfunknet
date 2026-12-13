@@ -757,6 +757,10 @@ test("auction settlement pays the attached commission recipient", async () => {
     );
 
     assert.equal(await settleAuction(database, auction), true);
+    const wonItem = await database.collection<GameItem>("items").findOne({ _id: item._id });
+    assert.equal(wonItem?.authenticity.identified, false, "Auction House resales require the winner's authentication");
+    assert.equal(wonItem?.archive_registration_pending, true);
+    assert.equal(await database.collection("player_artwork_archives").countDocuments({ owner: "winner" }), 0);
     assert.equal(
       (
         await database.collection("players").findOne({
@@ -789,7 +793,7 @@ test("auction settlement pays the attached commission recipient", async () => {
   }
 });
 
-test("auction settlement notifies the seller after a successful sale", async () => {
+test("auction settlement notifies the seller without discovering unseen winnings", async t => {
   const server = await MongoMemoryServer.create();
   const client = new MongoClient(server.getUri());
   try {
@@ -892,6 +896,12 @@ test("auction settlement notifies the seller after a successful sale", async () 
     );
 
     assert.equal(await settleAuction(database, auction), true);
+    const wonItem = await database.collection<GameItem>("items").findOne({ _id: item._id });
+    assert.equal(wonItem?.authenticity.identified, false, "seller authentication does not register the winner's archive");
+    assert.deepEqual(wonItem?.archive_acquisition, {
+      modifiers: ["standard"], art_style: "museum",
+    });
+    assert.equal(await database.collection("player_artwork_archives").countDocuments({ owner: "winner" }), 0);
     const sellerNotification = await database
       .collection("player_notifications")
       .findOne({ user_id: "seller", kind: "success" });
@@ -899,6 +909,26 @@ test("auction settlement notifies the seller after a successful sale", async () 
       sellerNotification?.message ?? "",
       /Seller Art sold at auction for \$1,250/,
     );
+    await t.test("Guaranteed Provenance authenticates genuine wins but does not substitute for viewing them", async () => {
+      await database.collection("artwork_effects").insertOne({
+        _id: "authentication-effect", code: "MP_AUCTION_AUTHENTICATION_REFUND",
+        active: true, parameters: { refund_rate: 0.75 },
+      });
+      await database.collection("artworks").insertOne({
+        _id: "authentication-art", effect_id: "authentication-effect",
+      });
+      await database.collection<GameItem>("items").insertMany([
+        { ...item, _id: "authenticator", owner: "winner", status: "displayed", artwork_id: "authentication-art" },
+        { ...item, _id: "authenticated-win", original_style: true, card_renderer: "arcade" },
+      ]);
+      const authenticatedAuction = { ...auction, _id: "authenticated-auction", item_id: "authenticated-win" };
+      await database.collection<Auction>("auctions").insertOne(authenticatedAuction);
+      assert.equal(await settleAuction(database, authenticatedAuction), true);
+      assert.equal((await database.collection<GameItem>("items").findOne({ _id: "authenticated-win" }))?.authenticity.identified, true);
+      assert.equal(await database.collection("player_artwork_archives").countDocuments({
+        owner: "winner", artwork_id: item.artwork_id,
+      }), 0);
+    });
   } finally {
     await client.close();
     await server.stop();

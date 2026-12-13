@@ -15,6 +15,7 @@ import {
   type HydratedGameItem,
 } from "./item-artwork.ts";
 import { createPlayerNotification } from "./player-notifications.ts";
+import { getArchiveAcquisitionUpdate } from "./archive-gameplay.ts";
 
 export const LIVE_AUCTION_STATE_ID = "live-auction-event";
 export const LIVE_AUCTION_OWNER_ID = "system:live-auction";
@@ -879,7 +880,8 @@ export async function acceptLiveAuctionBid(
         status: "event_settlement_pending",
         tags: [],
         date_received: acceptedAt,
-        "authenticity.identified": true,
+        ...getArchiveAcquisitionUpdate(currentItem),
+        "authenticity.identified": false,
         "authenticity.fee": locked.current_bid,
         "authenticity.liability_pending": false,
         live_auction_settlement_id: token,

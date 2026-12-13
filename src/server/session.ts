@@ -6,6 +6,7 @@ import { jwtVerify, SignJWT } from "jose";
 
 import { getBearerToken } from "./authorization.ts";
 import { getDatabase } from "./mongodb.ts";
+import { isLocalDevelopment } from "./local-development.ts";
 
 export const ADMIN_SESSION_COOKIE = "artfunkel_admin_session";
 export const PLAYER_SESSION_COOKIE = "artfunkel_player_session";
@@ -139,6 +140,7 @@ export async function getPlayerSession(
     .findOne({
       _id: session.playerId,
       active: true,
+      ...(!isLocalDevelopment() ? { test_account: { $ne: true } } : {}),
       ...(!options.allowDeleting ? { account_deletion: { $ne: true } } : {}),
     }, { projection: { _id: 1 } });
   return player ? session : null;

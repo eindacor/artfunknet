@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { NextResponse } from "next/server";
+import { requireLocalTestAccountApi } from "@/server/admin-api";
 
 import { getGameplaySettings } from "@/server/game-settings";
 import type { ItemAttribute } from "@/server/gameplay";
@@ -10,7 +11,7 @@ import {
   type GalleryNpc,
   type NpcQuality,
 } from "@/server/npc-gameplay";
-import { getAdminSession, getPlayerSession } from "@/server/session";
+import { getPlayerSession } from "@/server/session";
 
 type SpawnNpcRequest = {
   attributeId?: unknown;
@@ -32,11 +33,11 @@ type AdminSpawnedNpc = GalleryNpc & {
 };
 
 export async function POST(request: Request) {
-  const [admin, playerSession] = await Promise.all([
-    getAdminSession(),
-    getPlayerSession(),
-  ]);
-  if (!admin || !playerSession) {
+  const auth = await requireLocalTestAccountApi();
+  if (!auth.ok) return auth.response;
+  const playerSession = await getPlayerSession();
+  const admin = auth.session;
+  if (!playerSession) {
     return NextResponse.json(
       { error: "Active administrator impersonation is required." },
       { status: 401 },

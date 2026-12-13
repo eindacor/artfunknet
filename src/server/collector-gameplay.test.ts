@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
-import { MongoClient } from "mongodb";
+import { Collection, MongoClient } from "mongodb";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import ts from "typescript";
 
@@ -18,6 +18,7 @@ import * as galleryCore from "./gallery-metadata-core.ts";
 import * as masterpieceEffects from "./masterpiece-effects.ts";
 import * as showcase from "./public-showcase-core.ts";
 import { getItemDisposalFilter } from "./item-permissions.ts";
+import { creditItemDisposal, recoverPendingBulkOperations } from "./bulk-sale.ts";
 
 const item = {
   condition: 0.9,
@@ -111,8 +112,9 @@ test("Collector outcomes preserve eligible inventory behavior and never consume 
   const client = await new MongoClient(server.getUri()).connect();
   t.after(async () => { await client.close(); await server.stop(); });
   for (const outcome of ["sale", "keep", "buyout", "missing-artwork", "buyout-missing-artwork", "buyout-hydration-failure", "forgery", "known-forgery",
-    "promoted", "permanent", "promoted-buyout", "permanent-buyout"]) {
-    await t.test(outcome, async () => {
+    "promoted", "permanent", "promoted-buyout", "permanent-buyout", "undetected-forgery", "buyout-undetected-forgery",
+    "undetected-forgery-notification-failure"]) {
+    await t.test(outcome, async t => {
       const database = client.db(`promoted-collector-${outcome}`);
       const player = { _id: "player", active: true, screen_name: "Player",
         profile: { bank_balance: 1_000, level: 1, xp: 0, display_cap: 5 } };
@@ -122,9 +124,15 @@ test("Collector outcomes preserve eligible inventory behavior and never consume 
         status: outcome.startsWith("promoted") ? "displayed" : "claimed",
         original: false, permanent: outcome.startsWith("permanent"), tags: ["for sale"],
         attributes: { locked: [], unlocked: [], special: [] },
-        authenticity: { forgery: outcome.includes("forgery"), identified: outcome === "known-forgery", forgery_quality: 0.5 },
+        authenticity: {
+          forgery: outcome.includes("forgery"), identified: outcome === "known-forgery", forgery_quality: 0.5,
+          original_owner: "forger",
+        },
       };
       await database.collection<{ _id: string }>("players").insertOne(player);
+      await database.collection("players").insertOne({
+        _id: "forger", active: true, profile: { level: 1, xp: 0, lottery_tickets: 0 },
+      });
       await database.collection<{ _id: string }>("items").insertOne(promoted);
       await database.collection<{ _id: string }>("artworks").insertOne({ _id: "art", rarity: "common" });
       await metadata.refreshGalleryMetadata(database, player._id);
@@ -144,8 +152,9 @@ test("Collector outcomes preserve eligible inventory behavior and never consume 
         getDisplayedArtworkEffect: async () => outcome.includes("buyout") ? { parameters: { chance: 1 } } : null,
         getLegendaryNumberParameter, rollEffectChance: Boolean,
         getItemDisposalFilter,
+        creditItemDisposal,
         calculateCollectorReward, getCollectorAuctionCommissionCoefficient,
-        getCollectorForgeryHeat: () => 1,
+        getCollectorForgeryHeat: () => outcome.includes("undetected") ? 0 : 1,
         shouldDestroyDetectedForgery: (work: typeof promoted) => work.authenticity.identified,
         punishForgeryQuality: (quality: number) => quality * 0.5,
         hydrateGameItems: async (_db: unknown, items: typeof promoted[]) => {
@@ -155,15 +164,34 @@ test("Collector outcomes preserve eligible inventory behavior and never consume 
         },
         transferIfHallOfFameItem: async () => false,
         sanitizePlayerFacingAuthenticity: (work: unknown) => work,
-        deleteCommunityReactions: noop, rewardUndetectedForgeryExit: noop,
+        deleteCommunityReactions: noop,
         notifyForgeryDetection: noop, recordEconomyMetricsSafely: noop,
         getXpChunk: () => 100,
         getNpcInteractionRollbackUpdate: () => ({ $inc: { "profile.social_battery": 0 } }),
         socialBatteryCost: 1,
         refreshGalleryMetadata: metadata.refreshGalleryMetadata,
       }) as () => Promise<Response>;
+      const originalInsert = Collection.prototype.insertOne;
+      const failure = t.mock.method(Collection.prototype, "insertOne", function (...args) {
+        if (outcome.endsWith("notification-failure") && this.collectionName === "player_notifications") {
+          throw new Error("messages unavailable");
+        }
+        return originalInsert.apply(this, args);
+      });
+      if (outcome.endsWith("notification-failure")) t.mock.method(console, "error", noop);
       const response = await meet();
-      assert.equal(response.status, ["missing-artwork", "buyout-hydration-failure"].includes(outcome) ? 500 : 200);
+      failure.mock.restore();
+      assert.equal(response.status, ["missing-artwork", "buyout-hydration-failure", "undetected-forgery-notification-failure"].includes(outcome) ? 500 : 200,
+        JSON.stringify(await response.clone().json()));
+      if (outcome.includes("undetected")) {
+        const forger = await database.collection("players").findOne({ _id: "forger" });
+        assert.ok(forger!.profile.xp > 0);
+        const xp = forger!.profile.xp;
+        await recoverPendingBulkOperations(database, "forger", { now: new Date(Date.now() + 180_000) });
+        assert.equal((await database.collection("players").findOne({ _id: "forger" }))!.profile.xp, xp);
+        assert.equal(await database.collection("player_notifications").countDocuments({ user_id: "forger" }), 1);
+        assert.equal((await database.collection("players").findOne({ _id: "player" }))!.profile.bulk_operation_receipt, undefined);
+      }
       const kept = protectedWork ||
         ["keep", "missing-artwork", "buyout-missing-artwork", "buyout-hydration-failure", "forgery"].includes(outcome);
       const saved = await database.collection("items").findOne({ _id: "work" });

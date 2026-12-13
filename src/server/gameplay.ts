@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ArtworkImageMetadata } from "./artwork-image-url.ts";
 import { assignItemSerialNumbers } from "./item-serials.ts";
 import { getArtworkBaseGenerationWeight } from "./artwork-generation-weight.ts";
+import { getArchiveAcquisitionUpdate } from "./archive-gameplay.ts";
 
 import type { Db } from "mongodb";
 
@@ -149,6 +150,11 @@ export type GameItem = {
   /** @deprecated Effects are resolved through artwork.effect_id. */
   active_unique_attribute?: string;
   card_renderer?: string;
+  original_style?: boolean;
+  archive_acquisition?: import("./archive-gameplay.ts").ArchiveAcquisition;
+  archive_registration_pending?: boolean;
+  archive_discovery_owner?: string | null;
+  archive_seen_at?: string;
   owner: string;
   // TODO AI: Auction and trade owner changes must append a transfer entry atomically with the owner update.
   transaction_history: ItemTransaction[];
@@ -162,6 +168,7 @@ export type GameItem = {
     | "auctioned"
     | "event_settlement_pending"
     | "forgery_return_pending"
+    | "forgery_reward_pending"
     | "bulk_sale_pending"
     | "bulk_donate_pending";
   revealed?: boolean;
@@ -202,7 +209,9 @@ export type GameItem = {
   bulk_acquisition_operation?: string;
   bulk_sale_operation?: string;
   bulk_donation_operation?: string;
+  bulk_disposal_status?: GameItem["status"];
   forgery_return_operation?: string;
+  forgery_exit_operation?: { id: string; source_player_id: string };
   vintage_operation_token?: string;
   time_displayed?: string;
   odds: string;
@@ -459,6 +468,7 @@ export type DailyDropOptions = {
   expiresAt?: string;
   status?: "unclaimed" | "for_sale" | "claimed" | "auctioned";
   targetArtworkId?: string;
+  discoveryPlayerId?: string;
   forceLegendaryMasterpieceFoil?: boolean;
   forceLegendaryMasterpieceUnlocked?: boolean;
 };
@@ -670,6 +680,11 @@ export async function generateDailyDrop(
       { ...item, artwork }, settings.active.offerRevealThresholds,
       player?.profile?.view_settings?.enableReveals !== false,
     );
+    const discoveryOwner = options.discoveryPlayerId ?? (player ? playerId : null);
+    item.archive_discovery_owner = discoveryOwner;
+    if (discoveryOwner) {
+      Object.assign(item, getArchiveAcquisitionUpdate(item));
+    }
     items.push(item);
   }
   await assignItemSerialNumbers(database, items);
@@ -805,6 +820,7 @@ function createItem({
     mint_value_multiplier: mint ? mintValueMultiplier : 1,
     attributes: itemAttributes,
     ...(cardRenderer ? { card_renderer: cardRenderer } : {}),
+    original_style: true,
     owner,
     // TODO AI: Auction and trade transfers should append to this history instead of replacing it.
     transaction_history: [

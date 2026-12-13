@@ -331,7 +331,7 @@ test("automatic qualifier scanning is disabled by default", async () => {
   }
 });
 
-test("approved Hall of Fame items are transferred instead of deleted", async () => {
+test("approved Hall of Fame items are transferred without retaining disposal reservation metadata", async () => {
   const mongoServer = await MongoMemoryServer.create();
   const client = new MongoClient(mongoServer.getUri());
   try {
@@ -341,7 +341,9 @@ test("approved Hall of Fame items are transferred instead of deleted", async () 
       _id: "item-2",
       artwork_id: "artwork-2",
       owner: "player-2",
-      status: "displayed",
+      status: "bulk_sale_pending",
+      bulk_sale_operation: "pending-sale",
+      bulk_disposal_status: "claimed",
       transaction_history: [],
     } as GameItem;
     await database.collection<GameItem>("items").insertOne(item);
@@ -360,6 +362,12 @@ test("approved Hall of Fame items are transferred instead of deleted", async () 
       .findOne({ _id: item._id });
     assert.equal(preserved?.owner, "artfunkel inc.");
     assert.equal(preserved?.status, "claimed");
+    assert.equal(preserved?.bulk_disposal_status, undefined);
+    assert.equal(preserved?.bulk_sale_operation, undefined);
+    const record = await database.collection<HallOfFameRecord>("hall_of_fame").findOne({ _id: "record-2" });
+    assert.equal(record?.item_snapshot.status, "claimed");
+    assert.equal(record?.item_snapshot.bulk_disposal_status, undefined);
+    assert.equal(record?.item_snapshot.bulk_sale_operation, undefined);
     assert.equal(
       preserved?.transaction_history.at(-1)?.source,
       "hall of fame",

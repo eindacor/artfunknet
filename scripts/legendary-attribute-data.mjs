@@ -53,7 +53,7 @@ export const LEGENDARY_ATTRIBUTE_RECORD_IDS = {
 // tickets, and NPC rewards when those gameplay systems are ported.
 export const LEGENDARY_ATTRIBUTE_PAIRS = [
   ["BNF", "ENT", "MONEY_FOR_XP", "Earn $2 for each experience point you earn.", "Nothing short of brilliant.", { money_per_xp: 2 }],
-  ["BNF", "DON", "UNCLAIMED_ITEM_SELL_BONUS", "Gain bonus money for selling unclaimed art.", "Priceless.", { sell_multiplier: 1.5 }],
+  ["BNF", "DON", "UNCLAIMED_ITEM_SELL_BONUS", "Gain 50% bonus money from immediate artwork sales (not sales to Art Collectors).", "Priceless.", { sell_multiplier: 1.5 }],
   ["BNF", "PRS", "BENEFACTOR_CONDITION_BONUS", "Benefactors increase their donation multiplier by 5% for each displayed item above 90% condition.", "I didn't believe the hype until I laid eyes on it myself.", { condition_minimum: 0.9, multiplier_per_item: 0.05 }],
   ["BNF", "EXP", "REROLL_DISCOUNT", "Reroll costs are reduced by 25%.", "No words to describe... Should have sent a poet.", { cost_multiplier: 0.75 }],
   ["BNF", "DLR", "DEALER_DISCOUNT", "Dealer prices are reduced by 25%.", "The technique, the color, the composition... Everything is perfect.", { cost_multiplier: 0.75 }],

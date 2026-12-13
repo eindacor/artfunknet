@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { requireAdminApi } from "@/server/admin-api";
+import { pruneArchiveDiscoveries } from "@/server/archive-discoveries";
 import {
   getGameplaySettings,
   toStoredGameplayConfig,
@@ -112,11 +113,13 @@ export async function PATCH(request: Request) {
     { upsert: true },
   );
 
+  const settings = await getGameplaySettings(database);
+  await pruneArchiveDiscoveries(database, settings.active.archiveDiscoveryLimit);
   const itemRefresh = await refreshItemValuesAndDropChances(database);
   return NextResponse.json({
     status: "ok",
     itemRefresh,
-    settings: await getGameplaySettings(database),
+    settings,
     rarityValues: rarityValues.value,
   });
 }

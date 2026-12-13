@@ -10,6 +10,7 @@ import type { GameItem } from "@/server/gameplay";
 import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
 import { refreshGalleryMetadata } from "@/server/gallery-metadata";
+import { registerCollectedItem } from "@/server/archive-registration";
 
 type Player = {
   _id: string;
@@ -83,6 +84,7 @@ export async function POST(
       { status: 409 },
     );
   }
+  await registerCollectedItem(database, { ...item, authenticity: { ...item.authenticity, identified: true } });
   if (item.status === "displayed" || item.permanent) {
     await refreshGalleryMetadata(database, auth.session.playerId);
   }

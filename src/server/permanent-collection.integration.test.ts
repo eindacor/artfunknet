@@ -153,9 +153,7 @@ test("permanent collection actions refresh shared galleries without promoting ar
     const db = client.db("permanent-cached-permissions");
     await seed(db, [item("favorite")]);
     const { permanent } = await routes(db, {
-      getArchivePermission: permissions.getArchivePermission,
       getDisplayPermission: permissions.getDisplayPermission,
-      getPlayerFacingArchivePermission: permissions.getPlayerFacingArchivePermission,
     });
     const response = await invoke(permanent.POST, "favorite");
     assert.equal(response.status, 200);

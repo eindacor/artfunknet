@@ -32,17 +32,9 @@ import {
   getLegendaryNumberParameter,
 } from "@/server/legendary-attributes";
 import {
-  createArchiveEntry,
-  type ArchiveEntry,
-} from "@/server/archive-gameplay";
-import {
   getArtworkEffectNumberParameter,
   getDisplayedArtworkEffect,
 } from "@/server/artwork-effects";
-import {
-  addItemToArchiveRecord,
-  removeItemFromArchiveRecord,
-} from "@/server/archive-storage";
 import { MASTERPIECE_EFFECT_CODES } from "@/server/masterpiece-effects";
 import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
@@ -103,10 +95,6 @@ export async function POST(
   }
 
   let generatedRewardItems: GameItem[] = [];
-  const archiveContributions: Array<{
-    artworkId: string;
-    entry: ArchiveEntry;
-  }> = [];
 
   try {
     const fulfilledTargets = claimedQuest.fulfilled_targets ?? [];
@@ -135,21 +123,6 @@ export async function POST(
         historianArchiveEffect ? detectionReduction : 0,
       ),
     );
-    if (historianArchiveEffect) {
-      for (const target of fulfilledTargets) {
-        const archivedAt = new Date().toISOString();
-        const archivedItem = {
-          ...target.item_snapshot,
-          owner: player._id,
-        };
-        if (await addItemToArchiveRecord(database, archivedItem, archivedAt)) {
-          archiveContributions.push({
-            artworkId: archivedItem.artwork_id,
-            entry: createArchiveEntry(archivedItem, archivedAt),
-          });
-        }
-      }
-    }
 
     const specialTargetCount = fulfilledTargets.filter(
       (target) => target.special,
@@ -286,18 +259,6 @@ export async function POST(
     });
   } catch (error) {
     const rollbackFailures: unknown[] = [];
-    for (const contribution of archiveContributions.reverse()) {
-      try {
-        await removeItemFromArchiveRecord(
-          database,
-          player._id,
-          contribution.artworkId,
-          contribution.entry,
-        );
-      } catch (rollbackError) {
-        rollbackFailures.push(rollbackError);
-      }
-    }
     const rollbackResults = await Promise.allSettled([
       generatedRewardItems.length > 0
         ? database.collection<GameItem>("items").deleteMany({

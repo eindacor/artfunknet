@@ -10,6 +10,37 @@ import {
   migratePlayerOperationHistory,
 } from "./database-migrations.mjs";
 
+test("automatic archive effect migration replaces obsolete mechanics without resetting tuning", async t => {
+  const server = await MongoMemoryServer.create();
+  const client = await new MongoClient(server.getUri()).connect();
+  t.after(async () => { await client.close(); await server.stop(); });
+  const database = client.db("automatic-archive-effects");
+  await database.collection("unique_attributes").insertOne({
+    _id: "sales-bonus", code: "UNCLAIMED_ITEM_SELL_BONUS", title: "Unclaimed Item Sell Bonus",
+    description: "Gain bonus money for selling unclaimed art.",
+    linked_attributes: [], active: true, parameters: { sell_multiplier: 1.75 },
+  });
+  await database.collection("artwork_effects").insertOne({
+    _id: "masterpiece-historian-archive", code: "MP_HISTORIAN_ARCHIVE", title: "Living Archive",
+    description: "Quest turn-ins and donations archive their target; Historians are less likely to detect forgeries.",
+    flavor_text: "Quest turn-ins and donations archive their target; Historians are less likely to detect forgeries.",
+    effect_type: "masterpiece", linked_attributes: [], active: true, parameters: { detection_reduction: 0.4 },
+  });
+  await migrateArtworkEffects(database);
+  await migrateArtworkEffects(database);
+  const sales = await database.collection("artwork_effects").findOne({ _id: "sales-bonus" });
+  assert.match(sales.description, /immediate artwork sales.*not sales to Art Collectors/);
+  assert.deepEqual(sales.parameters, { sell_multiplier: 1.75 });
+  assert.equal(sales.title, "Artwork Sale Bonus");
+  assert.match(sales.description, /75%/);
+  const historian = await database.collection("artwork_effects").findOne({ _id: "masterpiece-historian-archive" });
+  assert.match(historian.description, /less likely to detect forgeries/);
+  assert.doesNotMatch(historian.description, /donations|turn-ins/);
+  assert.equal(historian.parameters.detection_reduction, 0.4);
+  assert.match(historian.description, /40%/);
+  assert.equal(historian.flavor_text, historian.description);
+});
+
 test("player operation history migration retains only pending recovery IDs", async () => {
   const server = await MongoMemoryServer.create();
   const client = new MongoClient(server.getUri());
@@ -108,6 +139,7 @@ test("D3 renderer migration renames persisted style references idempotently", as
     });
     await database.collection("player_artwork_archives").insertOne({
       _id: "archive",
+      art_styles: ["shader", "d3", "museum"],
       entries: [
         { art_style: "shader" },
         { art_style: "museum" },
@@ -180,6 +212,7 @@ test("D3 renderer migration renames persisted style references idempotently", as
       archive.entries.map((entry) => entry.art_style),
       ["d3", "museum"],
     );
+    assert.deepEqual(new Set(archive.art_styles), new Set(["d3", "museum"]));
 
     const snapshot = await database
       .collection("playthrough_snapshots")

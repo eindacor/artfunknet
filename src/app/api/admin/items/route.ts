@@ -297,6 +297,7 @@ export async function POST(request: Request) {
       lootData: context.metadata.loot_data,
       mintValueMultiplier: context.settings.active.mintValueMultiplier,
       owner,
+      discoveryPlayerId: player?._id ?? null,
     });
     const dropChance = await getItemDropChanceUpdate(database, item, context.artwork);
     Object.assign(item, dropChance, {

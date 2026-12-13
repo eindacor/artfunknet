@@ -22,6 +22,8 @@ import { getDatabase } from "@/server/mongodb";
 import { requirePlayerApi } from "@/server/player-api";
 import { savePlaythroughSnapshot } from "@/server/playthrough-snapshots";
 import { generateStartingInventory } from "@/server/starting-inventory";
+import { registerCollectedItem } from "@/server/archive-registration";
+import { getVintageArchiveUpdate } from "@/server/archive-gameplay";
 import {
   resolvePlayerSupporterStatus,
   type SupporterStatusPlayer,
@@ -306,9 +308,11 @@ export async function POST(request: Request) {
     lootMetadata.loot_data,
   );
   const selectedDropChance = await getItemDropChanceUpdate(database, selectedItem, artwork);
+  const vintageArchiveUpdate = getVintageArchiveUpdate(selectedItem);
   const selectedItemSnapshot = {
     ...selectedItem,
     ...selectedDropChance,
+    ...vintageArchiveUpdate,
     vintage: true,
     status: "claimed" as const,
     values: selectedValues,
@@ -419,6 +423,7 @@ export async function POST(request: Request) {
           repairing: false,
           values: selectedValues,
           ...selectedDropChance,
+          ...vintageArchiveUpdate,
           "authenticity.liable": player._id,
           "authenticity.liability_pending": false,
         },
@@ -529,6 +534,9 @@ export async function POST(request: Request) {
     { $unset: { vintage_operation_token: "" } },
   ).catch((cleanupError) => {
     console.error("Unable to clear completed vintage item reservations", cleanupError);
+  });
+  await registerCollectedItem(database, {
+    ...selectedItem, status: "claimed", vintage: true, ...vintageArchiveUpdate,
   });
   await deleteCommunityReactions(
     database,

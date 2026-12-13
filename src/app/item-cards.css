@@ -6315,23 +6315,6 @@
   flex-wrap: wrap;
 }
 
-.archive-confirmation-dialog::after {
-  background: #405f50;
-}
-
-.archive-confirmation-mark {
-  color: #405f50;
-  font-size: 2.4rem;
-}
-
-.archive-confirmation-dialog .archived-category-badges {
-  justify-content: center;
-}
-
-.archive-confirmation-dialog .archived-art-style-badges {
-  justify-content: center;
-}
-
 .mint-loss-dialog p.valuable-item-warning {
   border: 1px solid #b54a28;
   padding: 0.65rem;
@@ -6364,7 +6347,8 @@
 .archive-entry-dialog-content {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(360px, 480px) 1fr;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: start;
   gap: 24px;
   padding: 34px;
 }
@@ -6376,8 +6360,14 @@
   z-index: 1;
 }
 
+.archive-entry-dialog-visuals {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: 12px;
+}
+
 .archive-entry-dialog-artwork {
-  grid-row: span 3;
   width: 100% !important;
   height: 380px !important;
   background: #ded8cd;
@@ -6387,8 +6377,11 @@
   object-fit: contain;
 }
 
-.archive-entry-dialog-heading {
-  align-self: end;
+.archive-entry-dialog-details {
+  display: grid;
+  min-width: 0;
+  gap: 20px;
+  overflow-wrap: anywhere;
 }
 
 .archive-entry-dialog-heading p,
@@ -6398,7 +6391,6 @@
 }
 
 .archive-entry-dialog-heading p,
-.archive-entry-dialog-facts dt,
 .archive-entry-dialog section h3 {
   color: #676158;
   font: 700 0.68rem Courier, "Courier New", monospace;
@@ -6417,26 +6409,8 @@
   color: #555048;
 }
 
-.archive-entry-dialog-facts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0;
-}
-
-.archive-entry-dialog-facts div {
-  padding: 12px;
-  border-top: 1px solid #aaa398;
-}
-
-.archive-entry-dialog-facts dd {
-  margin: 0.35rem 0 0;
-  font: 600 1.05rem Georgia, serif;
-}
-
 .archive-entry-dialog section {
   display: grid;
-  grid-column: 1 / -1;
   gap: 0.55rem;
 }
 
@@ -6444,13 +6418,13 @@
   margin: 0;
 }
 
+.archive-entry-dialog-info dl {
+  gap: 0.2rem;
+}
+
 .archive-entry-dialog .archive-property-missing {
   opacity: 0.28;
   filter: grayscale(1);
-}
-
-.property-archivable {
-  color: #2e6550;
 }
 
 @media (max-width: 620px) {
@@ -6459,14 +6433,9 @@
   }
 
   .archive-entry-dialog-artwork {
-    grid-row: auto;
     justify-self: center;
     width: min(100%, 480px) !important;
     height: min(70vw, 380px) !important;
-  }
-
-  .archive-entry-dialog section {
-    grid-column: auto;
   }
 
 }
@@ -7161,7 +7130,7 @@
   height: 114px;
 }
 
-.standard-item-dialog .complete-item-record {
+:is(.standard-item-dialog, .archive-entry-dialog) .complete-item-record {
   border: 1px solid #d0cabe;
   padding: 1rem;
   background: #fffdf7;
@@ -7169,16 +7138,20 @@
   box-shadow: 0 6px 18px rgb(45 38 27 / 8%);
 }
 
+.archive-entry-dialog .complete-item-record {
+  padding: 0.5rem 0.75rem;
+}
+
 .standard-item-dialog .complete-item-record dl {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 1rem;
 }
 
-.standard-item-dialog .complete-item-record dl > div {
+:is(.standard-item-dialog, .archive-entry-dialog) .complete-item-record dl > div {
   border-color: #ddd;
 }
 
-.standard-item-dialog .complete-item-record dt {
+:is(.standard-item-dialog, .archive-entry-dialog) .complete-item-record dt {
   color: #676158;
   font-family: Courier, "Courier New", monospace;
   font-size: 0.64rem;

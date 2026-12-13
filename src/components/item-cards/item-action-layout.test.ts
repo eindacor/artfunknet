@@ -118,7 +118,8 @@ test("the accessible preview guide does not expose unrelated entries before read
 
 test("only rendered action icons receive help, including conditional authenticity and cosmetic actions", () => {
   const icons = (...values: string[]) => Array.from(guideForIcons(values), ([icon]) => icon);
-  assert.deepEqual(icons("fa-plus", "fa-usd", "fa-archive"), ["fa-usd", "fa-archive", "fa-plus"]);
+  assert.deepEqual(icons("fa-plus", "fa-usd", "fa-archive"), ["fa-usd", "fa-plus"]);
+  assert.equal(guideForIcons(["fa-archive"]).length, 0);
   assert.deepEqual(icons("fa-search", "fa-paint-brush"), ["fa-paint-brush", "fa-search"]);
   assert.deepEqual(icons("fa-undo", "fa-tags"), ["fa-undo", "fa-tags"]);
   assert.deepEqual(icons("fa-gavel", "fa-globe", "fa-times"), ["fa-gavel", "fa-times", "fa-globe"]);
@@ -133,7 +134,7 @@ test("every current preview action has an explanation when its icon is rendered"
     await readFile(new URL("../../app/play/game-dashboard.tsx", import.meta.url), "utf8"),
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const helpers = new Set([
-    "archiveAction", "collectionGalleryAction", "tagItemAction", "permanentItemAction",
+    "collectionGalleryAction", "tagItemAction", "permanentItemAction",
     "lootItemActions", "lootPrimaryAction", "collectionItemActions", "AuthenticityActions",
   ]);
   function collectIcons(node: ts.Node) {

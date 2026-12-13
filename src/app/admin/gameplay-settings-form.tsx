@@ -294,6 +294,23 @@ export default function GameplaySettingsForm({
       />
       </ConfigGroup>
 
+      <ConfigGroup title="Archive">
+      <SettingField
+        description="Maximum recent discoveries kept per player. New discoveries replace the oldest records; removing a record also clears its discovery indicators."
+        label="Recent discovery limit"
+        max={Number.MAX_SAFE_INTEGER - 1}
+        min={1}
+        onChange={(value) =>
+          updateConfig(selectedConfig, (config) => ({
+            ...config,
+            archiveDiscoveryLimit: value,
+          }))
+        }
+        suffix="discoveries"
+        value={activeEditor.archiveDiscoveryLimit}
+      />
+      </ConfigGroup>
+
       <ConfigGroup title="Vintage & Era Submittal">
       <SettingField
         description="Number of eligible items a player must submit for vintage consideration when entering a new era at Level 50."

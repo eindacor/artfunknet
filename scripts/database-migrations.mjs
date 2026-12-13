@@ -3,6 +3,16 @@ import { LEGENDARY_ATTRIBUTE_PAIRS } from "./legendary-attribute-data.mjs";
 const LEGACY_D3_RENDERER_ID = "shader";
 const D3_RENDERER_ID = "d3";
 
+export async function migrateAutomaticArchives(database) {
+  const { migrateArchiveStorage } = await import("../src/server/archive-storage.ts");
+  await migrateArchiveStorage(database);
+}
+
+export async function migrateLegacyArchiveCompensation(database) {
+  const { migrateLegacyArchiveCompensation: migrate } = await import("../src/server/archive-storage.ts");
+  await migrate(database);
+}
+
 export async function migrateItemDropChances(database) {
   const { backfillItemDropChances } = await import("../src/server/item-drop-chance.ts");
   return backfillItemDropChances(database);
@@ -152,6 +162,16 @@ export async function migrateD3CardRendererId(database) {
         $unset: `art_style_adjustments.${LEGACY_D3_RENDERER_ID}`,
       },
     ],
+  );
+  await database.collection("player_artwork_archives").updateMany(
+    { art_styles: LEGACY_D3_RENDERER_ID },
+    [{ $set: { art_styles: { $setUnion: [
+      { $map: {
+        input: "$art_styles", as: "style",
+        in: { $cond: [{ $eq: ["$$style", LEGACY_D3_RENDERER_ID] }, D3_RENDERER_ID, "$$style"] },
+      } },
+      [],
+    ] } } }],
   );
   await database.collection("player_artwork_archives").updateMany(
     { "entries.art_style": LEGACY_D3_RENDERER_ID },
@@ -573,7 +593,7 @@ export async function migrateHallOfFameAndPlaythroughStorage(database) {
 
 const MASTERPIECE_EFFECTS = [
   ["masterpiece-historian-forgery-copy", "Z7wY5jXkDeckwfFLs", "MP_FORGERY_COPY", "Forgery Echo", "Creating a forgery may create a second copy.", { chance: 0.15 }],
-  ["masterpiece-historian-archive", "Z7wY5jXkDeckwfFLs", "MP_HISTORIAN_ARCHIVE", "Living Archive", "Quest turn-ins and donations archive their target; Historians are less likely to detect forgeries.", { detection_reduction: 0.35 }],
+  ["masterpiece-historian-archive", "Z7wY5jXkDeckwfFLs", "MP_HISTORIAN_ARCHIVE", "Living Archive", "Historians are 35% less likely to detect forgeries.", { detection_reduction: 0.35 }],
   ["masterpiece-preservation-mint", "zR2KgxYe4LQZKBAiE", "MP_PRESERVATION_MINT", "Perfect Preservation", "This artwork is always mint and may be displayed without breaking its seal.", {}],
   ["masterpiece-expert-perfect-reroll", "nwMiN3DFBgsKBNSar", "MP_FREE_PERFECT_REROLL", "Perfect Revision", "The first reroll of an item with no prior reroll spending is free and rolls 100%.", {}],
   ["masterpiece-historian-forgery-return", "Z7wY5jXkDeckwfFLs", "MP_FORGERY_RETURN", "Persistent Provenance", "An undetected forgery that leaves play may return briefly to its creator.", { chance: 0.2, expiration_minutes: 10 }],
@@ -1321,6 +1341,31 @@ export async function migrateArtworkEffects(database) {
   await migrateTransferableAuctionEffect(database, now);
   await migrateWeeklyInterestEffects(database, now);
   await migratePrivateAuctionBidContributionEffect(database, now);
+  for (const collectionName of ["artwork_effects", "unique_attributes"]) {
+    const collection = database.collection(collectionName);
+    for (const effect of await collection.find({
+      code: { $in: ["UNCLAIMED_ITEM_SELL_BONUS", "MP_HISTORIAN_ARCHIVE"] },
+    }).toArray()) {
+      const sales = effect.code === "UNCLAIMED_ITEM_SELL_BONUS";
+      const oldDescription = sales
+        ? "Gain bonus money for selling unclaimed art."
+        : "Quest turn-ins and donations archive their target; Historians are less likely to detect forgeries.";
+      const percent = sales
+        ? ((effect.parameters?.sell_multiplier ?? 1.5) - 1) * 100
+        : (effect.parameters?.detection_reduction ?? 0.35) * 100;
+      const description = sales
+        ? `Gain ${Number(percent.toFixed(2))}% bonus money from immediate artwork sales (not sales to Art Collectors).`
+        : `Historians are ${Number(percent.toFixed(2))}% less likely to detect forgeries.`;
+      const updates = {
+        ...(effect.description === oldDescription ? { description } : {}),
+        ...(effect.flavor_text === oldDescription ? { flavor_text: description } : {}),
+        ...(sales && effect.title === "Unclaimed Item Sell Bonus" ? { title: "Artwork Sale Bonus" } : {}),
+      };
+      if (Object.keys(updates).length > 0) {
+        await collection.updateOne({ _id: effect._id }, { $set: { ...updates, updated_at: now } });
+      }
+    }
+  }
   await normalizeArtworkEffectParameters(database);
 
   await database.collection("artwork_effects").createIndex(

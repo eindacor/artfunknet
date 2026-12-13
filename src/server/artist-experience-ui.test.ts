@@ -69,6 +69,7 @@ async function load<T>(relative: string, dependencies: Record<string, unknown> =
       "@/components/gallery-share-button": shareButton,
       "@/components/featured-work-content": await load("../components/featured-work-content.tsx", {
         "@/components/artwork-thumbnail": { default: () => null },
+        "@/components/item-thumbnail": { ArchiveDiscoveryIcon: () => null },
         "@/components/item-cards/artwork-image-adjustments": imageAdjustments,
       }),
       "@/components/featured-works-panel": await load("../components/featured-works-panel.tsx", {
@@ -262,7 +263,7 @@ test("dismissing a chat report records a no-action review without hiding the mes
   assert.equal(set.moderated_at, set.dismissed_at);
 });
 
-test("admin gallery settings edit and submit independent Actual and Debug values", async () => {
+test("admin gameplay settings edit and submit independent gallery and archive limits for Actual and Debug", async () => {
   const settings = {
     actual: settingsCore.DEFAULT_ACTUAL_GAMEPLAY_CONFIG, debug: settingsCore.DEFAULT_DEBUG_GAMEPLAY_CONFIG,
     debugEnabled: false, activeConfigName: "actual" as const, active: settingsCore.DEFAULT_ACTUAL_GAMEPLAY_CONFIG,
@@ -323,6 +324,8 @@ test("admin gallery settings edit and submit independent Actual and Debug values
   assert.equal(field(tree, "Artwork centerline height").props.value, 140);
   assert.equal(cameraField(tree).props.value, 600);
   assert.equal(visitorField(tree).props.value, 0.8);
+  assert.equal(field(tree, "Recent discovery limit").props.value, 20);
+  (field(tree, "Recent discovery limit").props.onChange as (value: number) => void)(30);
   (cameraField(tree).props.onChange as (value: number) => void)(1250);
   (visitorField(tree).props.onChange as (value: number) => void)(0.55);
   (field(tree, "Camera height").props.onChange as (value: number) => void)(175);
@@ -334,6 +337,7 @@ test("admin gallery settings edit and submit independent Actual and Debug values
   assert.equal(visitorField(tree).props.value, 0.55);
   assert.equal(field(tree, "Camera height").props.value, 175);
   assert.equal(field(tree, "Artwork centerline height").props.value, 160);
+  assert.equal(field(tree, "Recent discovery limit").props.value, 30);
   const debugTab = elements(tree).find(element => element.props.role === "tab" && element.props.children === "debug")!;
   (debugTab.props.onClick as () => void)();
   tree = render();
@@ -341,6 +345,8 @@ test("admin gallery settings edit and submit independent Actual and Debug values
   assert.equal(visitorField(tree).props.value, 0.8);
   assert.equal(field(tree, "Camera height").props.value, 158);
   assert.equal(field(tree, "Artwork centerline height").props.value, 140);
+  assert.equal(field(tree, "Recent discovery limit").props.value, 20);
+  (field(tree, "Recent discovery limit").props.onChange as (value: number) => void)(5);
   (cameraField(tree).props.onChange as (value: number) => void)(450);
   (visitorField(tree).props.onChange as (value: number) => void)(1.35);
   (field(tree, "Camera height").props.onChange as (value: number) => void)(185);
@@ -357,6 +363,8 @@ test("admin gallery settings edit and submit independent Actual and Debug values
   assert.equal(saved?.actual.galleryArtworkCenterHeightCm, 160);
   assert.equal(saved?.debug.galleryCameraHeightCm, 185);
   assert.equal(saved?.debug.galleryArtworkCenterHeightCm, 170);
+  assert.equal(saved?.actual.archiveDiscoveryLimit, 30);
+  assert.equal(saved?.debug.archiveDiscoveryLimit, 5);
   assert.equal(saved?.actual.npcSpawnIntervalMinutes, 7);
   assert.equal(saved?.actual.featuredArtistVisitorChance, 0.35);
 });
@@ -1246,7 +1254,7 @@ test("the admin layout scopes inactive editor, thumbnail, detail, and item-card 
 test("fixed feature crops use intrinsic image sizing after load while ordinary thumbnails retain fill sizing", async () => {
   for (const aspect of [null, 0.5, 1, 2]) {
     const thumbnail = await load<typeof import("../components/artwork-thumbnail.tsx")>("../components/artwork-thumbnail.tsx", {
-      react: { ...React, useState: () => [aspect, () => {}] },
+      react: { ...React, useState: () => [aspect ? { status: "ready", aspectRatio: aspect } : null, () => {}] },
       "next/image": require("next/image"),
       "@/server/artwork-image-url": imageUrls,
       "./artwork-image-scope": { useArtworkImageScope: () => "public" },
@@ -1886,8 +1894,8 @@ test("shared item status icons render every applicable auction marker", async ()
   );
   const html = renderToStaticMarkup(
     React.createElement(thumbnail.ItemStatusIcons, {
+      archiveDiscovery: true,
       item: {
-        archivePermission: { allowed: true },
         card_renderer: "retro-game-box",
         permanent: true,
         repairing: true,
@@ -1904,9 +1912,42 @@ test("shared item status icons render every applicable auction marker", async ()
     "Art style applied",
     "Being repaired",
     "Up for auction",
-    "Can be archived",
+    "New archive discovery",
   ]) {
     assert.match(html, new RegExp(`aria-label="${label}"`));
+  }
+});
+
+test("featured discoveries use the compact fallback without adding unrelated item status icons", async () => {
+  const thumbnail = await load<typeof import("../components/item-thumbnail.tsx")>(
+    "../components/item-thumbnail.tsx",
+    { "./artwork-thumbnail": {}, "./item-expiration-display": {} },
+  );
+  const { default: FeaturedWorkContent } = await load<typeof import("../components/featured-work-content.tsx")>(
+    "../components/featured-work-content.tsx",
+    {
+      "@/components/artwork-thumbnail": {
+        default: ({ children }: { children?: React.ReactNode }) =>
+          React.createElement("span", { className: "artwork-thumbnail" }, children),
+      },
+      "@/components/item-thumbnail": thumbnail,
+      "@/components/item-cards/artwork-image-adjustments": imageAdjustments,
+    },
+  );
+  const item = createArtistArtworkPreview({
+    _id: "featured-discovery", artist_id: "artist", artist: "Artist", title: "Featured Artwork", date: 2026,
+    rarity: "common", genre: "Abstract", medium: "Oil", value_scale: 0.5, width: 80, height: 100, active: true,
+  });
+  item.status = "auctioned";
+  for (const archiveDiscovery of [false, true]) {
+    const html = renderToStaticMarkup(React.createElement(FeaturedWorkContent, { archiveDiscovery, item }));
+    if (archiveDiscovery) {
+      assert.match(html, /class="fa fa-archive thumbnail-archive-discovery"/);
+      assert.match(html, /<span class="thumbnail-status-watermarks"><i aria-label="New archive discovery" class="fa fa-archive thumbnail-archive-discovery-static"/);
+    } else {
+      assert.doesNotMatch(html, /thumbnail-archive-discovery|thumbnail-status-watermarks/);
+    }
+    assert.doesNotMatch(html, /fa-gavel/);
   }
 });
 
@@ -1924,7 +1965,7 @@ test("item thumbnails fade submitted quest targets without changing active or no
   for (const researchTarget of [false, true, "submitted"] as const) {
     const html = renderToStaticMarkup(React.createElement(thumbnail.default, {
       item: {
-        artwork_id: "quest-art", archivePermission: { allowed: false, reason: "Already archived." },
+        artwork_id: "quest-art",
         card_renderer: "museum", date_received: new Date().toISOString(), foil: false,
         repairing: false, status: "unclaimed", tags: [],
       },

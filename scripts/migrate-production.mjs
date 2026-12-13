@@ -2,6 +2,8 @@ import { MongoClient, ServerApiVersion } from "mongodb";
 
 import {
   migrateArtworkEffects,
+  migrateAutomaticArchives,
+  migrateLegacyArchiveCompensation,
   migrateD3CardRendererId,
   migrateDailyCrateClaims,
   migrateHallOfFameAndPlaythroughStorage,
@@ -32,6 +34,8 @@ const client = new MongoClient(uri, {
 try {
   console.log("[MONGO-CONNECT] migrate-production.mjs: connecting");
   await client.connect();
+  await migrateLegacyArchiveCompensation(client.db(databaseName));
+  console.log("Compensated legacy archives and removed obsolete archived values and work counters.");
   await migrateD3CardRendererId(client.db(databaseName));
   await migratePlayerOperationHistory(client.db(databaseName));
   const dailyCrates = await migrateDailyCrateClaims(client.db(databaseName));
@@ -53,6 +57,8 @@ try {
   console.log(`Demoted ${serials.originalsDemoted} duplicate Originals; the oldest Original per artwork retains serial zero.`);
   const reveals = await migrateItemRevealStates(client.db(databaseName));
   console.log(`Initialized reveal state for ${reveals.updated} older items.`);
+  await migrateAutomaticArchives(client.db(databaseName));
+  console.log("Migrated compact variant archives and bounded, acknowledgeable discovery logs.");
   console.log(
     JSON.stringify({
       timestamp: new Date().toISOString(),

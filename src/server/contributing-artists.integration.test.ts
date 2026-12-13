@@ -8,6 +8,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import ts from "typescript";
 import * as artists from "./contributing-artists.ts";
 import * as artistTypes from "./artist-types.ts";
+import * as bulkSale from "./bulk-sale.ts";
 import { createPlayerAccountRecord, isDuplicateKeyError, normalizePlayerEmail } from "./player-account.ts";
 import { authenticatePlayerPassword } from "./player-password-auth.ts";
 import { verifyPassword } from "./password.ts";
@@ -42,6 +43,7 @@ import * as itemAttributeCounts from "./item-attribute-counts.ts";
 import * as itemDropChance from "./item-drop-chance.ts";
 import * as itemSerials from "./item-serials.ts";
 import * as offerReveal from "./offer-reveal.ts";
+import * as archiveRegistration from "./archive-registration.ts";
 import { getItemDisposalFilter } from "./item-permissions.ts";
 import * as cardCatalog from "../components/item-cards/catalog.ts";
 import { setupTestDb, STARTING_INVENTORY_TEST_OPTIONS } from "./test-utils/db-setup.ts";
@@ -362,6 +364,7 @@ test("artist applications, publication and featured galleries persist without gr
         "@/server/item-serials": itemSerials, "@/server/game-settings": settingsCore,
         "@/server/offer-reveal": offerReveal, "@/server/raffle-gameplay": { RAFFLE_MAX_POTENCY: 10 },
         "@/server/live-auction-event": {},
+        "@/server/archive-registration": archiveRegistration,
       },
     );
     const lookup = (artworkId: string) => route.GET(new Request(`http://localhost/api/admin/items?artworkId=${artworkId}`));
@@ -1268,6 +1271,7 @@ test("artist applications, publication and featured galleries persist without gr
     const meet = await load<{ POST: (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response> }>(
       "../app/api/play/npcs/[id]/meet/route.ts", {
         "next/server": { NextResponse }, "@/server/economy-metrics": {},
+        "@/server/bulk-sale": bulkSale,
         "@/server/tutorial": tutorial, "@/shared/tutorial": tutorialElements,
         "@/server/item-permissions": { getItemDisposalFilter },
         "@/server/gallery-metadata": { refreshGalleryMetadata: async () => {} },

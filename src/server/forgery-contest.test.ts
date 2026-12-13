@@ -390,8 +390,8 @@ test("Duper Tuesday buffers preserve editable rewards through replacement and se
     });
     await db.collection<{ _id: string }>("player_artwork_archives").insertOne({
       _id: "archive", owner: "player-1", artwork_id: "common-art",
-      entries: [{ source_item_id: "original", modifiers: ["standard"], art_style: "museum", value: 1000, archived_at: now.toISOString() }],
-      combined_value: 1000, archived_count: 1, created_at: now.toISOString(), updated_at: now.toISOString(),
+      modifiers: ["standard"], art_styles: [],
+      created_at: now.toISOString(), updated_at: now.toISOString(),
     });
     const api = await contestRoutes(db, now);
     const context = { params: Promise.resolve({ id: "archive" }) };
@@ -407,6 +407,7 @@ test("Duper Tuesday buffers preserve editable rewards through replacement and se
     assert.equal(work?.owner, contest.FORGERY_CONTEST_OWNER_ID);
     assert.equal(work?.serial_number, 42);
     assert.equal(work?.serial_prefix, 123);
+    assert.equal(work?.archive_discovery_owner, null);
     assert.equal((await db.collection("players").findOne({ _id: "player-1" }))?.profile.bank_balance, 1_000_000 - created.cost);
     const itemCount = await db.collection("items").countDocuments();
     const duplicate = await api.forge.POST(prizeRequest("POST", payload), context);

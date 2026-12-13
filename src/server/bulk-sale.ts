@@ -1,32 +1,26 @@
-import type { Db } from "mongodb";
+import { randomUUID } from "node:crypto";
+import type { Db, Filter } from "mongodb";
 
 import {
   DROPPABLE_CARD_RENDERER_IDS,
   type DroppableCardRendererId,
 } from "../components/item-cards/catalog.ts";
 import {
-  getArchiveRecordArtStyles,
-  getArchiveRecordModifiers,
-  type PlayerArtworkArchive,
-} from "./archive-gameplay.ts";
-import {
   getUnfulfilledHistorianTargetIds,
   type ArtHistorianQuest,
 } from "./art-historian-gameplay.ts";
 import { deleteCommunityReactions } from "./community-reaction-cleanup.ts";
-import {
-  notifyForgeryDetection,
-  punishForgeryQuality,
-  rollForgeryDetected,
-  shouldDestroyDetectedForgery,
-  transferForgeryLiability,
-} from "./forgery-gameplay.ts";
 import type { ArtworkRarity, GameItem } from "./gameplay.ts";
 import { getGameplaySettings } from "./game-settings.ts";
 import { transferHallOfFameItems } from "./hall-of-fame.ts";
 import { hydrateGameItems, type HydratedGameItem } from "./item-artwork.ts";
-import { getPlayerFacingArchivePermission, type ItemPermission } from "./item-permissions.ts";
+import type { ItemPermission } from "./item-permissions.ts";
 import { isRevealedForBulkAction, type OfferRevealThresholds } from "./offer-reveal.ts";
+import { applyXp, getCapsForLevel } from "./collection-gameplay.ts";
+import {
+  cancelForgeryExitReward, completeForgeryExitReward, prepareForgeryExitReward, reserveForgeryExitReward,
+  type ForgeryExitContext, type ForgeryExitReceipt, type ForgeryExitReward,
+} from "./forgery-exit.ts";
 
 export type BulkSaleProtections = {
   keptArtStyleIds: DroppableCardRendererId[];
@@ -35,7 +29,6 @@ export type BulkSaleProtections = {
   keepMasterpieces: boolean;
   // Keep the persisted key for unsubmitted-target protection compatible.
   keepUnfoundQuestTargets: boolean;
-  keepUnarchived: boolean;
 };
 
 export function normalizeBulkKeptArtStyleIds(
@@ -62,18 +55,20 @@ export function getSavedBulkSaleProtections(value: unknown): BulkSaleProtections
     keepLegendaries: protections.keepLegendaries !== false,
     keepMasterpieces: protections.keepMasterpieces !== false,
     keepUnfoundQuestTargets: protections.keepUnfoundQuestTargets !== false,
-    keepUnarchived: protections.keepUnarchived !== false,
   };
 }
 
-export type BulkOperationKind = "sale" | "donation";
+type BulkOperationKind = "sale" | "donation";
 
-export type BulkOperationReceipt = {
+type BulkOperationReceipt = {
   id: string;
   kind: BulkOperationKind;
   state: "reserved" | "credited";
   started_at: string;
   credited_at?: string;
+  recovering?: boolean;
+  forgery_reward?: ForgeryExitReward;
+  forgery_reward_completed?: boolean;
 };
 
 const BULK_OPERATION_RECOVERY_DELAY_MS = 2 * 60 * 1000;
@@ -91,6 +86,7 @@ export function parseBulkSaleProtections(
   if (rawBody) {
     try {
       body = JSON.parse(rawBody) as Partial<BulkSaleProtections>;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false };
     } catch {
       return { ok: false };
     }
@@ -107,14 +103,12 @@ export function parseBulkSaleProtections(
       keepLegendaries: body.keepLegendaries === true,
       keepMasterpieces: body.keepMasterpieces === true,
       keepUnfoundQuestTargets: body.keepUnfoundQuestTargets === true,
-      keepUnarchived: body.keepUnarchived === true,
     },
   };
 }
 
 export function shouldPreserveBulkSaleItem(
   item: {
-    archivePermission?: ItemPermission;
     artwork: { rarity: ArtworkRarity };
     card_renderer?: string;
     unsubmittedQuestTarget?: boolean;
@@ -130,8 +124,7 @@ export function shouldPreserveBulkSaleItem(
     (protections.keepLegendaries && item.artwork.rarity === "legendary") ||
     (protections.keepMasterpieces && item.artwork.rarity === "masterpiece") ||
     (protections.keepUnfoundQuestTargets &&
-      item.unsubmittedQuestTarget === true) ||
-    (protections.keepUnarchived && item.archivePermission?.allowed === true)
+      item.unsubmittedQuestTarget === true)
   );
 }
 
@@ -207,50 +200,25 @@ export async function filterBulkLootCandidates(
     hydrateGameItems(database, eligibleCandidates),
     getGameplaySettings(database),
   ]);
-  const [archiveRecords, quests] = await Promise.all([
-    protections.keepUnarchived
-      ? database
-          .collection<PlayerArtworkArchive>("player_artwork_archives")
-          .find({
-            owner: playerId,
-            artwork_id: {
-              $in: hydratedCandidates.map((item) => item.artwork_id),
-            },
-          })
-          .toArray()
-      : Promise.resolve([]),
-    protections.keepUnfoundQuestTargets
-      ? database
-          .collection<ArtHistorianQuest>("quests")
-          .find({ owner_id: playerId })
-          .project<Pick<ArtHistorianQuest, "target" | "fulfilled_targets">>({
-            target: 1,
-            fulfilled_targets: 1,
-          })
-          .toArray()
-      : Promise.resolve([]),
-  ]);
-
-  const archiveByArtwork = new Map(
-    archiveRecords.map((archive) => [archive.artwork_id, archive]),
-  );
+  const quests = protections.keepUnfoundQuestTargets
+    ? await database
+        .collection<ArtHistorianQuest>("quests")
+        .find({ owner_id: playerId })
+        .project<Pick<ArtHistorianQuest, "target" | "fulfilled_targets">>({
+          target: 1,
+          fulfilled_targets: 1,
+        })
+        .toArray()
+    : [];
   const questTargetIds = new Set(
     quests.flatMap(getUnfulfilledHistorianTargetIds),
   );
   const allowedIds = new Set(
     hydratedCandidates
-      .map((item) => {
-        const archive = archiveByArtwork.get(item.artwork_id);
-        return {
-          ...item,
-          archivePermission: getPlayerFacingArchivePermission(
-            item,
-            archive ? getArchiveRecordModifiers(archive) : [],
-            archive ? getArchiveRecordArtStyles(archive) : [],
-          ),
-          unsubmittedQuestTarget: questTargetIds.has(item.artwork_id),
-        };
-      })
+      .map((item) => ({
+        ...item,
+        unsubmittedQuestTarget: questTargetIds.has(item.artwork_id),
+      }))
       .filter((item) => getBulkItemProtection(item, protections, settings.active.offerRevealThresholds).allowed)
       .map((item) => item._id),
   );
@@ -310,218 +278,98 @@ export async function getBulkRevealPermission(
   return { allowed: false, reason: "Reveal every selected item before using bulk actions." };
 }
 
-export async function processBulkForgeries(
+export async function creditItemDisposal(
   database: Db,
-  playerId: string,
-  items: GameItem[],
-  hydratedCandidates: HydratedGameItem[],
-  context: "sell" | "donate",
-): Promise<{
-  validItems: GameItem[];
-  destroyedIds: string[];
-  identifiedIds: Set<string>;
-  caughtIds: Set<string>;
-  hydrated: HydratedGameItem[];
-}> {
-  await Promise.all(
-    items.map((item) => transferForgeryLiability(database, item, playerId)),
-  );
-  const hydrated = hydratedCandidates.filter((item) =>
-    items.some((candidate) => candidate._id === item._id),
-  );
-  const caughtItems = hydrated.filter((item) =>
-    rollForgeryDetected(item, context),
-  );
-  const caughtIds = new Set(caughtItems.map((item) => item._id));
-  const destroyableItems = caughtItems
-    .filter(shouldDestroyDetectedForgery)
-    .map((item) => items.find((candidate) => candidate._id === item._id))
-    .filter((item): item is GameItem => Boolean(item));
-  const preservedIds = await transferHallOfFameItems(
-    database,
-    destroyableItems,
-  );
-  const destroyedIds = destroyableItems
-    .map((item) => item._id)
-    .filter((itemId) => !preservedIds.has(itemId));
-
-  if (destroyedIds.length > 0) {
-    const destroyed = await database.collection<GameItem>("items").deleteMany({
-      _id: { $in: destroyedIds },
-      owner: playerId,
-      status: "unclaimed",
-      "authenticity.forgery": true,
-      "authenticity.identified": true,
-    });
-    if (destroyed.deletedCount !== destroyedIds.length) {
-      throw new Error("Some detected known forgeries could not be destroyed.");
-    }
-    await deleteCommunityReactions(database, "item", destroyedIds);
-  }
-
-  for (const item of caughtItems.filter((candidate) =>
-    shouldDestroyDetectedForgery(candidate),
-  )) {
-    await notifyForgeryDetection(
-      database,
-      playerId,
-      `${item.artwork.title}: A bulk ${context === "sell" ? "sale" : "donation"} inspection detected this known forgery. ${
-        preservedIds.has(item._id)
-          ? "The Hall of Fame preserved the artwork."
-          : "The artwork was destroyed."
-      }`,
-    );
-  }
-
-  const identifiedItems = caughtItems.filter(
-    (item) => !shouldDestroyDetectedForgery(item),
-  );
-  const identifiedIds = new Set(identifiedItems.map((item) => item._id));
-
-  for (const item of identifiedItems) {
-    const identified = await database.collection<GameItem>("items").updateOne(
-      { _id: item._id, owner: playerId, status: "unclaimed", "authenticity.identified": false },
-      {
-        $set: {
-          status: "claimed",
-          "authenticity.liable": playerId,
-          "authenticity.liability_pending": false,
-          "authenticity.identified": true,
-          "authenticity.forgery_quality": punishForgeryQuality(
-            item.authenticity.forgery_quality,
-          ),
-        },
-        $unset: { expires_at: "" },
-      },
-    );
-    if (identified.modifiedCount === 1) {
-      await notifyForgeryDetection(
-        database,
-        playerId,
-        `${item.artwork.title}: A bulk ${context === "sell" ? "sale" : "donation"} inspection detected a forgery. It was identified and returned to your inventory.`,
-      );
-    }
-  }
-
-  const validItems = items.filter((item) => !caughtIds.has(item._id));
-  return { validItems, destroyedIds, identifiedIds, caughtIds, hydrated };
-}
-
-export function getBulkForgeryMessage(
-  destroyedCount: number,
-  identifiedCount: number,
-  allDetected: boolean,
-  actionLabel: "sale" | "donation" = "sale",
-): string {
-  const outcomes = [
-    destroyedCount > 0
-      ? `${destroyedCount} known ${destroyedCount === 1 ? "forgery was" : "forgeries were"} detected and destroyed`
-      : null,
-    identifiedCount > 0
-      ? `${identifiedCount} previously unknown ${identifiedCount === 1 ? "forgery was" : "forgeries were"} detected and returned to inventory`
-      : null,
-  ].filter((outcome): outcome is string => Boolean(outcome));
-  const message = outcomes.join("; ");
-  return allDetected
-    ? `The ${actionLabel} failed. ${message}.`
-    : message;
-}
-
-export function getBulkForgeryDialog(
-  destroyedCount: number,
-  identifiedCount: number,
-  message: string,
+  item: GameItem,
+  kind: BulkOperationKind,
+  filter: Filter<GameItem>,
+  increments: Record<string, number>,
+  { forgeryExit, xp = 0 }: { forgeryExit?: ForgeryExitContext; xp?: number } = {},
 ) {
-  return {
-    variant:
-      destroyedCount > 0 && identifiedCount > 0
-        ? "mixed"
-        : destroyedCount > 0
-          ? "destroyed"
-          : "returned",
-    title:
-      destroyedCount > 0 && identifiedCount > 0
-        ? "Forgeries detected"
-        : destroyedCount > 0
-          ? "Forgery detected"
-          : "Forgery identified",
-    message,
-  };
-}
-
-export async function beginBulkOperation(
-  database: Db,
-  playerId: string,
-  receipt: Pick<BulkOperationReceipt, "id" | "kind" | "started_at">,
-): Promise<boolean> {
-  const result = await database.collection<{
+  const operationId = randomUUID();
+  const field = kind === "sale" ? "bulk_sale_operation" : "bulk_donation_operation";
+  const status = kind === "sale" ? "bulk_sale_pending" : "bulk_donate_pending";
+  const players = database.collection<{
     _id: string;
     active: boolean;
-    profile: {
-      bulk_operation_receipt?: BulkOperationReceipt;
-    };
-  }>("players").updateOne(
-    {
-      _id: playerId,
-      active: true,
-      "profile.bulk_operation_receipt": { $exists: false },
-    },
-    {
-      $set: {
-        "profile.bulk_operation_receipt": {
-          ...receipt,
-          state: "reserved",
+    profile: { level: number; xp: number; card_style_consumables?: Record<string, number>; bulk_operation_receipt?: BulkOperationReceipt };
+  }>("players");
+  let forgeryReward: ForgeryExitReward | null = null;
+  try {
+    const started = await players.updateOne({
+      _id: item.owner, active: true, "profile.bulk_operation_receipt": { $exists: false },
+    }, { $set: { "profile.bulk_operation_receipt": {
+      id: operationId, kind, state: "reserved", started_at: new Date().toISOString(),
+    } } });
+    if (started.modifiedCount !== 1) throw new Error("Another inventory disposal is still being completed.");
+    const reserved = await database.collection<GameItem>("items").findOneAndUpdate(
+      { ...filter, _id: item._id, owner: item.owner },
+      { $set: { status, [field]: operationId, bulk_disposal_status: item.status } },
+      { returnDocument: "after" },
+    );
+    if (!reserved) {
+      await recoverPendingBulkOperations(database, item.owner, { forceOperationId: operationId });
+      return null;
+    }
+    if (forgeryExit) {
+      forgeryReward = await prepareForgeryExitReward(database, operationId, reserved, forgeryExit);
+      if (forgeryReward) {
+        const saved = await players.updateOne({
+          _id: item.owner, "profile.bulk_operation_receipt.id": operationId,
+          "profile.bulk_operation_receipt.state": "reserved",
+          "profile.bulk_operation_receipt.recovering": { $ne: true },
+        }, { $set: { "profile.bulk_operation_receipt.forgery_reward": forgeryReward } });
+        if (saved.matchedCount !== 1) throw new Error("The disposal reservation is no longer available.");
+        await reserveForgeryExitReward(database, forgeryReward);
+      }
+    }
+    // The reward and receipt are one atomic player write; the item survives until credit is confirmed.
+    let player;
+    for (;;) {
+      const current = xp > 0 ? await players.findOne({
+        _id: item.owner, active: true, "profile.bulk_operation_receipt.id": operationId,
+        "profile.bulk_operation_receipt.state": "reserved",
+        "profile.bulk_operation_receipt.recovering": { $ne: true },
+      }) : null;
+      if (xp > 0 && !current) throw new Error("The disposal could not be credited to your account.");
+      const progress = current ? applyXp(current.profile.level, current.profile.xp, xp) : null;
+      player = await players.findOneAndUpdate({
+        _id: item.owner, active: true,
+        "profile.bulk_operation_receipt.id": operationId,
+        "profile.bulk_operation_receipt.state": "reserved",
+        "profile.bulk_operation_receipt.recovering": { $ne: true },
+        ...(current ? { "profile.level": current.profile.level, "profile.xp": current.profile.xp } : {}),
+      }, {
+        $inc: { ...increments, ...(progress ? { "profile.lottery_tickets": progress.lotteryTickets } : {}) },
+        $set: {
+          "profile.last_activity": new Date().toISOString(),
+          "profile.bulk_operation_receipt.state": "credited",
+          ...(progress ? {
+            "profile.level": progress.level, "profile.xp": progress.xp,
+            ...Object.fromEntries(Object.entries(getCapsForLevel(progress.level)).map(([key, value]) => [`profile.${key}`, value])),
+          } : {}),
         },
-      },
-    },
-  );
-  return result.modifiedCount === 1;
-}
-
-export async function completeBulkOperation(
-  database: Db,
-  playerId: string,
-  operationId: string,
-): Promise<void> {
-  await database.collection<{
-    _id: string;
-    profile: { bulk_operation_receipt?: BulkOperationReceipt };
-  }>("players").updateOne(
-    {
-      _id: playerId,
-      "profile.bulk_operation_receipt.id": operationId,
-    },
-    { $unset: { "profile.bulk_operation_receipt": "" } },
-  );
-}
-
-export async function wasBulkOperationCredited(
-  database: Db,
-  playerId: string,
-  operationId: string,
-  kind: BulkOperationKind,
-): Promise<boolean> {
-  const player = await database.collection<{
-    _id: string;
-    profile: {
-      bulk_operation_receipt?: BulkOperationReceipt;
-      bulk_sale_operations?: string[];
-      bulk_donation_operations?: string[];
-    };
-  }>("players").findOne({ _id: playerId });
-  const receipt = player?.profile.bulk_operation_receipt;
-  if (
-    receipt?.id === operationId &&
-    receipt.kind === kind &&
-    receipt.state === "credited"
-  ) {
-    return true;
+      }, { returnDocument: "after" });
+      if (player || xp <= 0) break;
+    }
+    if (!player) throw new Error("The disposal could not be credited to your account.");
+    if (forgeryReward) await completeForgeryExitReward(database, forgeryReward);
+    await finishCreditedBulkOperation(database, item.owner, operationId, { field, status, items: [reserved] });
+    await players.updateOne(
+      { _id: item.owner, "profile.bulk_operation_receipt.id": operationId },
+      { $unset: { "profile.bulk_operation_receipt": "" } },
+    );
+    return player;
+  } catch (error) {
+    // Ambiguous writes are resolved from the receipt, never by blindly restoring paid artwork.
+    await recoverPendingBulkOperations(database, item.owner, { forceOperationId: operationId }).catch(recoveryError => {
+      console.error("Unable to recover artwork disposal; the pending receipt is retained", recoveryError);
+    });
+    if (forgeryReward && !await players.findOne({
+      _id: item.owner, "profile.bulk_operation_receipt.id": operationId,
+    })) await cancelForgeryExitReward(database, forgeryReward);
+    throw error;
   }
-  const legacyOperations =
-    kind === "sale"
-      ? player?.profile.bulk_sale_operations
-      : player?.profile.bulk_donation_operations;
-  return legacyOperations?.includes(operationId) ?? false;
 }
 
 export async function recoverPendingBulkOperations(
@@ -530,11 +378,41 @@ export async function recoverPendingBulkOperations(
   {
     forceOperationId,
     now = new Date(),
+    recoverIncoming = true,
   }: {
     forceOperationId?: string;
     now?: Date;
+    recoverIncoming?: boolean;
   } = {},
 ): Promise<void> {
+  if (recoverIncoming) {
+    const recipient = await database.collection<{
+      _id: string; profile: { forgery_exit_reward?: ForgeryExitReceipt };
+    }>("players").findOne({ _id: playerId });
+    const incoming = recipient?.profile.forgery_exit_reward;
+    if (incoming && incoming.source_player_id !== playerId) {
+      const source = await database.collection<{
+        _id: string; profile: { bulk_operation_receipt?: BulkOperationReceipt };
+      }>("players").findOne({ _id: incoming.source_player_id });
+      if (source?.profile.bulk_operation_receipt?.id === incoming.id) {
+        await recoverPendingBulkOperations(database, source._id, { now, recoverIncoming: false });
+      } else {
+        await cancelForgeryExitReward(database, { ...incoming, forger_id: playerId });
+      }
+    }
+    // A preparation command can finish after its source reservation was cancelled.
+    for await (const staged of database.collection<GameItem>("items").find({ owner: playerId, status: "forgery_reward_pending" })) {
+      const operation = staged.forgery_exit_operation;
+      if (!operation) continue;
+      if (!await database.collection<{ _id: string }>("players").findOne({
+        _id: operation.source_player_id, "profile.bulk_operation_receipt.id": operation.id,
+      })) {
+        await database.collection<GameItem>("items").deleteOne({
+          _id: staged._id, status: "forgery_reward_pending", "forgery_exit_operation.id": operation.id,
+        });
+      }
+    }
+  }
   const pending = await database.collection<GameItem>("items").find({
     owner: playerId,
     status: { $in: ["bulk_sale_pending", "bulk_donate_pending"] },
@@ -556,11 +434,34 @@ export async function recoverPendingBulkOperations(
     : Number.NaN;
   const receiptRecoverable = Boolean(
     receipt &&
-      (receipt.id === forceOperationId ||
-        !Number.isFinite(receiptStartedAt) ||
+      (receipt.id === forceOperationId || !Number.isFinite(receiptStartedAt) ||
         receiptStartedAt <=
           now.getTime() - BULK_OPERATION_RECOVERY_DELAY_MS),
   );
+  const recoveryExpired = !Number.isFinite(receiptStartedAt) ||
+    receiptStartedAt <= now.getTime() - BULK_OPERATION_RECOVERY_DELAY_MS;
+  if (receipt && (!receiptRecoverable || (receipt.recovering && !recoveryExpired))) return;
+  if (!receipt && pending.length === 0) {
+    if (player.profile.bulk_sale_operations || player.profile.bulk_donation_operations) {
+      await players.updateOne({ _id: playerId, "profile.bulk_operation_receipt": { $exists: false } }, {
+        $unset: { "profile.bulk_sale_operations": "", "profile.bulk_donation_operations": "" },
+      });
+    }
+    return;
+  }
+  // Claim the existing bounded receipt before restoring items; an in-flight credit must not race recovery.
+  const recoveryId = receipt?.id ?? randomUUID();
+  const recovery = await players.updateOne({
+    _id: playerId, "profile.bulk_operation_receipt": receipt ?? { $exists: false },
+  }, { $set: { "profile.bulk_operation_receipt": {
+    ...(receipt ?? { id: recoveryId, kind: "sale", state: "reserved" }),
+    started_at: now.toISOString(), recovering: true,
+  } } });
+  if (recovery.modifiedCount !== 1) return;
+  if (receipt?.forgery_reward) {
+    if (receipt.state === "credited") await completeForgeryExitReward(database, receipt.forgery_reward);
+    else await cancelForgeryExitReward(database, receipt.forgery_reward);
+  }
   const legacySales = new Set(player.profile.bulk_sale_operations ?? []);
   const legacyDonations = new Set(
     player.profile.bulk_donation_operations ?? [],
@@ -603,7 +504,6 @@ export async function recoverPendingBulkOperations(
   for (const [operationId, operation] of operations) {
     const matchesReceipt =
       receipt?.id === operationId && receipt.kind === operation.kind;
-    if (matchesReceipt && !receiptRecoverable) continue;
     const credited =
       (matchesReceipt && receipt?.state === "credited") ||
       (operation.kind === "sale"
@@ -624,10 +524,10 @@ export async function recoverPendingBulkOperations(
           status: operation.status,
           [operation.field]: operationId,
         },
-        {
-          $set: { status: "unclaimed" },
-          $unset: { [operation.field]: "" },
-        },
+        [
+          { $set: { status: { $ifNull: ["$bulk_disposal_status", "unclaimed"] } } },
+          { $unset: [operation.field, "bulk_disposal_status"] },
+        ],
       );
     }
   }
@@ -635,15 +535,13 @@ export async function recoverPendingBulkOperations(
   const unset: Record<string, ""> = {
     "profile.bulk_sale_operations": "",
     "profile.bulk_donation_operations": "",
+    "profile.bulk_operation_receipt": "",
   };
-  if (
-    receipt &&
-    (receiptRecoverable ||
-      (receipt.state === "credited" && !operations.has(receipt.id)))
-  ) {
-    unset["profile.bulk_operation_receipt"] = "";
-  }
-  await players.updateOne({ _id: playerId }, { $unset: unset });
+  await players.updateOne({
+    _id: playerId,
+    "profile.bulk_operation_receipt.id": recoveryId,
+    "profile.bulk_operation_receipt.recovering": true,
+  }, { $unset: unset });
 }
 
 async function finishCreditedBulkOperation(
@@ -663,11 +561,11 @@ async function finishCreditedBulkOperation(
   const itemIds = operation.items
     .map((item) => item._id)
     .filter((itemId) => !hallOfFameIds.has(itemId));
+  await deleteCommunityReactions(database, "item", itemIds);
   await database.collection<GameItem>("items").deleteMany({
     _id: { $in: itemIds },
     owner: playerId,
     status: operation.status,
     [operation.field]: operationId,
   });
-  await deleteCommunityReactions(database, "item", itemIds);
 }

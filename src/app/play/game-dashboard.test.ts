@@ -13,16 +13,15 @@ import { getVisitorSocialBatteryCost } from "../../server/social-battery.ts";
 import type { HydratedGameItem } from "../../server/item-artwork.ts";
 import { getArtworkImageUrl } from "../../server/artwork-image-url.ts";
 import { getBulkAcquisitionRequirements, selectBulkPurchaseItems } from "../../server/bulk-acquisition.ts";
-import { getArchiveArtStyle, getArchiveCategories } from "../../server/archive-gameplay.ts";
 import { DROPPABLE_CARD_RENDERER_IDS } from "../../components/item-cards/catalog.ts";
 import { DEFAULT_PLAYER_VIEW_SETTINGS } from "../../server/player-view-settings.ts";
 import { getBulkItemProtection, isBulkLootCandidate, type BulkSaleProtections } from "../../server/bulk-sale.ts";
 import { getRemainingOfferSelection } from "../../server/collection-inventory.ts";
 import { planGallerySelection } from "../../server/gallery-selection.ts";
 import { TutorialElement } from "../../shared/tutorial.ts";
+import { getArchiveThumbnailDiscoveryId } from "../../components/use-archive-thumbnail-discovery.ts";
 import {
   FEATURE_ARTWORK_DESCRIPTION,
-  getArchivePermission,
   getDisplayPermission,
   getItemDisposalPermission,
 } from "../../server/item-permissions.ts";
@@ -70,7 +69,15 @@ function runInNewContext(code: string, context: Record<string, unknown>) {
   context.isRevealedForBulkAction = isRevealedForBulkAction;
   context.getBulkItemProtection = getBulkItemProtection;
   context.offerRevealThresholds ??= DEFAULT_OFFER_REVEAL_THRESHOLDS;
+  context.getArchiveThumbnailDiscoveryId = getArchiveThumbnailDiscoveryId;
+  context.playerId ??= "player";
+  context.offerRevealTransitions ??= {};
   context.revealedOfferIds ??= new Set();
+  context.directSaleMultiplier ??= 1;
+  context.questSaleMultiplier ??= 1;
+  context.inventoryFull ??= false;
+  context.unsubmittedQuestTargetArtworkIds ??= new Set();
+  context.unacknowledgedArchiveItems ??= new Set();
   return runInVm(code, context);
 }
 
@@ -93,7 +100,6 @@ const handlerNames = new Set([
   "revealOffer",
   "revealOffers",
   "requestOfferReveal",
-  "revealQueuedOffers",
   "revealSelectedOffers",
   "confirmOfferReveal",
   "saveViewSettings",
@@ -101,31 +107,166 @@ const handlerNames = new Set([
   "collectionItemActions",
   "collectionGalleryAction",
   "lootPrimaryAction",
-  "archiveAction",
+  "directSaleAmount",
   "requestItemRemoval",
   "requestPurchaseDonation",
   "historianSubmissionDisabledReason",
   "renderLootThumbnail",
+  "renderCollectionThumbnail",
   "renderFeaturedWork",
   "visitOwnGallery",
+  "openArchiveDiscovery",
   "toggleCollectionItemSelection",
   "updateCollectionItemSelection",
   "performLootBulkAction",
   "performCollectionBulkAction",
   "purchaseAndDonateAllLoot",
-  "archiveAllLoot",
+  "sellAllLoot",
   "changeBulkKeptArtStyles",
   "meetNpc",
+  "openCrate",
 ]);
 const handlers = ts.transpileModule(
   [...dashboard.body!.statements.filter(
     (statement) => ts.isFunctionDeclaration(statement) && handlerNames.has(statement.name!.text),
   ), ...source.statements.filter(
     (statement) => ts.isFunctionDeclaration(statement) &&
-      ["ItemActionButton", "AuthenticityActions", "CollectionBulkActionsPanel", "getLootBulkState", "getCollectionBulkState", "assignHistorianQuests"].includes(statement.name?.text ?? ""),
+      ["ItemActionButton", "AuthenticityActions", "CollectionBulkActionsPanel", "LootBulkActionsPanel", "getLootBulkState", "getCollectionBulkState", "assignHistorianQuests"].includes(statement.name?.text ?? ""),
   )].map((statement) => statement.getText(source)).join("\n"),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } },
 ).outputText;
+
+test("the archive refreshes stale server entries after newly seen discoveries, even after the CTA is acknowledged", () => {
+  const effect = dashboard.body!.statements.find(statement =>
+    ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression) &&
+    statement.expression.expression.getText(source) === "useEffect" &&
+    statement.getText(source).includes("initialArchiveDiscoveries.latestId"),
+  )!;
+  const code = ts.transpileModule(effect.getText(source), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  for (const [section, latestId, initialId, expected] of [
+    ["archive", "new", "old", 1],
+    ["archive", "new", null, 1],
+    ["archive", "new", "new", 0],
+    ["archive", null, "old", 0],
+    ["loot", "new", "old", 0],
+  ] as const) {
+    const refresh = test.mock.fn();
+    runInNewContext(code, {
+      section, archiveDiscoveries: { latestId, unread: false },
+      initialArchiveDiscoveries: { latestId: initialId }, router: { refresh },
+      useEffect: (run: () => void) => run(),
+    });
+    assert.equal(refresh.mock.callCount(), expected);
+  }
+});
+
+test("players with an empty archive can still see recent discoveries and the rankings panel", () => {
+  let section: ts.Expression | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isConditionalExpression(node) && ts.isBinaryExpression(node.condition) &&
+      node.condition.left.getText(source) === "section" &&
+      node.condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+      ts.isStringLiteral(node.condition.right) && node.condition.right.text === "archive") {
+      section = node.whenTrue;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(dashboard);
+  assert.ok(section);
+  const panel = runInNewContext(ts.transpileModule(`const content = ${section.getText(source)};\ncontent`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText, {
+    React, archiveBrowse: { loading: false }, archiveMeta: { total: 0 },
+    isTestPlayer: false, archiveDiscoveries: { recent: [], latestId: "fresh" }, openArchiveDiscovery: () => {},
+    ArchiveDiscoveries: () => React.createElement("aside", null, "Recent discoveries"),
+    ArchiveLeaderboard: ({ playerId, refreshKey }: { playerId: string; refreshKey: string }) =>
+      React.createElement("aside", { "data-player": playerId, "data-refresh": refreshKey }, "Archive rankings"),
+  }) as React.ReactNode;
+  const html = renderToStaticMarkup(panel);
+  assert.match(html, /Your archive is empty/);
+  assert.match(html, /Recent discoveries/);
+  assert.match(html, /Archive rankings/);
+  assert.match(html, /data-player="player" data-refresh="fresh"/);
+});
+
+test("discovery links open the matching archive regardless of browse filters and fall back when a refresh is needed", () => {
+  const archive = { _id: "player:art", artwork_id: "art" };
+  const setArchiveEntryDetails = test.mock.fn();
+  const open = runInNewContext(`${handlers}\nopenArchiveDiscovery`, {
+    archives: [archive], filteredArchiveEntries: [], setArchiveEntryDetails,
+  }) as (artworkId: string) => boolean;
+  assert.equal(open("art"), true);
+  assert.equal(setArchiveEntryDetails.mock.calls[0].arguments[0], archive);
+  assert.equal(open("new-discovery"), false);
+  assert.equal(setArchiveEntryDetails.mock.callCount(), 1);
+});
+
+test("archive entry deep links open their details on initial load without opening unrelated entries", () => {
+  const declaration = dashboard.body!.statements.filter(ts.isVariableStatement)
+    .flatMap(statement => [...statement.declarationList.declarations])
+    .find(declaration => ts.isArrayBindingPattern(declaration.name) &&
+      declaration.name.elements[0].getText(source) === "archiveEntryDetails")!;
+  const code = ts.transpileModule(`const [details] = ${declaration.initializer!.getText(source)};\ndetails`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const archive = { _id: "player:art/with spaces", artwork_id: "art/with spaces" };
+  for (const [section, artworkId, initialArchiveEntry, archives, expected] of [
+    ["archive", archive.artwork_id, null, [archive], archive],
+    ["archive", "missing", null, [archive], null],
+    ["archive", null, null, [archive], null],
+    ["collection", archive.artwork_id, null, [archive], null],
+    ["archive", archive.artwork_id, archive, [], archive],
+    ["collection", archive.artwork_id, archive, [], null],
+  ] as const) {
+    const details = runInNewContext(code, {
+      initialSection: section, archives, initialArchiveEntry,
+      searchParams: { get: () => artworkId },
+      useState: (initialize: () => unknown) => [initialize(), () => {}],
+    });
+    assert.equal(details, expected);
+  }
+});
+
+test("Offers badge includes live auctioneer offers and excludes expired, dismissed and public auctions", () => {
+  const names = new Set([
+    "unclaimed", "activePrivateAuctionLoot", "unclaimedLootEntries",
+    "forSaleLootEntries", "privateAuctionLootEntries", "lootEntries",
+  ]);
+  const declarations = dashboard.body!.statements.filter(statement =>
+    ts.isVariableStatement(statement) && statement.declarationList.declarations.some(declaration =>
+      names.has(declaration.name.getText(source)),
+    ),
+  ).map(statement => statement.getText(source)).join("\n");
+  let countExpression: ts.Expression | undefined;
+  function find(node: ts.Node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === "PlayerDashboardToolbar") {
+      const count = node.attributes.properties.find(property =>
+        ts.isJsxAttribute(property) && property.name.getText(source) === "offerCount",
+      ) as ts.JsxAttribute;
+      countExpression = (count.initializer as ts.JsxExpression).expression;
+    }
+    ts.forEachChild(node, find);
+  }
+  find(dashboard);
+  assert.ok(countExpression);
+  const now = Date.now();
+  const auctions = ["active", "expired", "dismissed", "public"].map(id => ({
+    _id: id, expiration: new Date(now + (id === "expired" ? -1 : 60_000)).toISOString(),
+    item: { ...item(id), status: "auctioned" },
+  }));
+  const count = runInNewContext(ts.transpileModule(
+    `${declarations}\n${countExpression.getText(source)}`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText, {
+    useMemo: (getValue: () => unknown) => getValue(), compareOffers: () => 0, now,
+    items: ["unclaimed", "for_sale", "won", "claimed"].map(status => ({ ...item(status), status })),
+    privateAuctions: auctions, createdPrivateAuctions: [auctions[0]],
+    dismissedPrivateAuctionIds: ["dismissed"], madePublicPrivateAuctionIds: ["public"],
+  });
+  assert.equal(count, 3);
+});
 
 test("visitor meetings use the server's charged battery cost, including featured-gallery discounts and free tutorial meetings", async () => {
   for (const [ownerId, cost, ok, hasInteraction] of [
@@ -319,6 +460,58 @@ test("the daily crate card and opening action show the first-drop count and swit
   }
 });
 
+test("new crate thumbnails can discover immediately without arrival delays or a page reload", async () => {
+  for (const count of [1, 20]) {
+    const works = Array.from({ length: count * 12 }, (_, index) => ({
+      ...item(`crate-${index}`, "common"), revealed: true, archive_discovery_owner: "player",
+    }));
+    const errors: string[] = [];
+    const context = new Proxy<Record<string, unknown>>({
+      React, Boolean, Error, JSON, Math, getOfferRevealTier, isOfferRevealed,
+      enableReveals: true, pendingOfferReveals: new Set(), selectedLootEntryKeysSet: new Set(),
+      submittedQuestTargetArtworkIds: new Set(),
+      ItemThumbnail: () => null, OfferThumbnail: () => null,
+      cancelLootEntryLongPress() {}, moveLootEntryLongPress() {},
+      setError: (message: string) => errors.push(message),
+      router: { refresh: test.mock.fn() }, window: { setTimeout() {} },
+      fetch: async (_url: string, options: { body: string }) => {
+        assert.equal(JSON.parse(options.body).count, count);
+        return Response.json({ itemCount: works.length, item_ids: works.map(work => work._id) });
+      },
+    }, {
+      get(target, name) {
+        if (typeof name === "string" && /^set[A-Z]/.test(name) && !(name in target)) {
+          const key = name[3].toLowerCase() + name.slice(4);
+          target[name] = (value: unknown) => { target[key] = value; };
+        }
+        return target[name as string];
+      },
+    });
+    const api = runInNewContext(`${handlers}\n({ openCrate, renderLootThumbnail })`, context) as {
+      openCrate: (crate: { id: string; quality: string }, url: string, count: number) => Promise<void>;
+      renderLootThumbnail: (entry: unknown) => React.ReactElement<{
+        "data-archive-discovery-item"?: string;
+        className: string;
+        style?: React.CSSProperties;
+        children: React.ReactElement<{ archiveDiscovery: boolean }>;
+      }>;
+    };
+    await api.openCrate({ id: "basic", quality: "basic" }, "/api/play/crates/basic", count);
+    assert.deepEqual(errors, [""]);
+    for (const work of works) {
+      const thumbnail = api.renderLootThumbnail({ key: work._id, item: work, auction: null });
+      assert.equal(thumbnail.props["data-archive-discovery-item"], work._id);
+      assert.equal(thumbnail.props.style?.animationDelay, undefined);
+      assert.doesNotMatch(thumbnail.props.className, /loot-item-reveal/);
+    }
+    context.unacknowledgedArchiveItems = new Set(works.map(work => work._id));
+    for (const work of works) {
+      assert.equal(api.renderLootThumbnail({ key: work._id, item: work, auction: null })
+        .props.children.props.archiveDiscovery, true);
+    }
+  }
+});
+
 test("refreshed offers replace a removed preview with its adjacent item without clearing failed or partial selections", () => {
   const names = new Set([
     "currentLootEntryKeys", "defaultLootEntryKey", "effectiveSelectedLootEntryKeys",
@@ -442,7 +635,7 @@ test("bulk selections protect outstanding quest targets even when owned, but not
         _id: "quest", target: [target.artwork_id], targets: [{ artwork: { _id: target.artwork_id }, owned: true, fulfilled }],
         fulfilled_targets: fulfilled ? [{ artwork_id: target.artwork_id }] : [],
       }];
-      const common = { getUnfulfilledHistorianTargetIds, canQuickSellItem, planGallerySelection, getArchivePermission, getBulkAcquisitionRequirements };
+      const common = { getUnfulfilledHistorianTargetIds, canQuickSellItem, planGallerySelection, getBulkAcquisitionRequirements };
       const collection = runInNewContext(`${handlers}\ngetCollectionBulkState(options)`, {
         ...common,
         options: {
@@ -477,12 +670,11 @@ test("bulk disposal handlers recheck protection and save preferences before send
   for (const [scope, action, status, endpoint] of [
     ["collection", "sell", "claimed", "items/first/sell"],
     ["collection", "donate", "claimed", "items/first/donate"],
-    ["collection", "archive", "claimed", "items/first/archive"],
     ["loot", "remove", "unclaimed", "items/first/sell"],
     ["loot", "remove", "for_sale", "items/first/decline"],
     ["loot", "remove", "auctioned", "auctions/private/dismiss"],
     ["loot", "donate", "unclaimed", "items/first/donate"],
-    ["loot", "archive", "unclaimed", "items/first/archive"],
+    ["loot", "resell", "for_sale", "items/first/sell"],
     ["loot", "purchase-donate", "for_sale", "items/first/donate"],
     ["all", "purchase-donate", "for_sale", "items/first/donate"],
   ] as const) {
@@ -543,7 +735,7 @@ test("Offers retains submitted quest icons while outstanding targets in any ques
         useMemo: (getValue: () => unknown) => getValue(),
         entry: { key: "target", item: work, auction: status === "auctioned" ? {} : null },
         getOfferRevealTier, offerRevealThresholds: DEFAULT_OFFER_REVEAL_THRESHOLDS,
-        enableReveals: false, revealedLootIds: [], pendingOfferReveals: new Set(), selectedLootEntryKeysSet: new Set(),
+        enableReveals: false, pendingOfferReveals: new Set(), selectedLootEntryKeysSet: new Set(),
         cancelLootEntryLongPress() {}, moveLootEntryLongPress() {},
       }) as React.ReactElement<{ children: React.ReactElement<{ researchTarget: boolean | "submitted" }> }>;
       assert.equal(tree.props.children.props.researchTarget, expected, `${status}: ${fulfilledStates}`);
@@ -551,42 +743,45 @@ test("Offers retains submitted quest icons while outstanding targets in any ques
   }
 });
 
-test("Archive all respects Keep unarchived, other protections, and archive eligibility rules", () => {
-  const statement = dashboard.body!.statements.find(statement => ts.isVariableStatement(statement) &&
-    statement.declarationList.declarations.some(declaration => declaration.name.getText(source) === "bulkArchivableLoot"))!;
-  const code = ts.transpileModule(statement.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const offers = [
-    archiveOffer("regular"), archiveOffer("quest"), archiveOffer("submitted"),
-    archiveOffer("sealed", { revealed: false }),
-    archiveOffer("style", { card_renderer: "zine" }),
-    ...(["rare", "legendary", "masterpiece"] as const).map(rarity => archiveOffer(rarity, { artwork: { rarity } as HydratedGameItem["artwork"] })),
-    archiveOffer("original", { original: true }), archiveOffer("permanent", { permanent: true }),
-    archiveOffer("repairing", { repairing: true }),
-    archiveOffer("known-forgery", { authenticity: { forgery: true, identified: true } as HydratedGameItem["authenticity"] }),
-    archiveOffer("archived", { archivedCategories: ["standard"] }),
-    archiveOffer("new-variant", { foil: true, archivedCategories: ["standard"] }),
-    archiveOffer("affordable", { status: "for_sale" }),
-    archiveOffer("unaffordable", { status: "for_sale", values: { dealer: 202 } as HydratedGameItem["values"] }),
-    archiveOffer("auction", { status: "auctioned" }),
-  ];
-  for (const keepUnarchived of [false, true]) {
-    const selected = runInNewContext(`${code}\nbulkArchivableLoot`, {
-      activeLootCategory: { entries: offers.map(item => ({ item, auction: item.status === "auctioned" ? {} : null })) },
-      useMemo: (getValue: () => unknown) => getValue(), getArchivePermission,
-      bulkSaleProtections: {
-        keptArtStyleIds: ["zine"], keepRares: true, keepLegendaries: true, keepMasterpieces: true,
-        keepUnfoundQuestTargets: true, keepUnarchived,
-      },
-      unsubmittedQuestTargetArtworkIds: new Set(["art-quest"]),
-      player: { bankBalance: 100 }, dealerPriceMultiplier: 0.5,
-    }) as HydratedGameItem[];
-    assert.deepEqual(Array.from(selected, item => item._id), keepUnarchived ? [] : ["regular", "submitted", "new-variant", "affordable"]);
+test("offer, inventory and featured thumbnails share the same unacknowledged-discovery rules", () => {
+  for (const status of ["unclaimed", "for_sale", "auctioned", "claimed", "displayed"] as const) {
+    for (const [revealed, transitioning, expected] of [
+      [true, false, "discovery"], [false, false, undefined], [true, true, undefined],
+    ] as const) {
+      const work = {
+        ...item("discovery", "common"), status, revealed, archive_discovery_owner: "player",
+        drop_chance_coefficient: 1e-12, artwork: { rarity: "common", title: "Work", artist: "Artist" },
+      };
+      const code = status === "claimed" ? "renderCollectionThumbnail(work)"
+        : status === "displayed" ? "renderFeaturedWork(work).props.children[0]" : "renderLootThumbnail(entry)";
+      for (const sourceIds of [["discovery"], ["identical-copy"], []]) {
+        const tree = runInNewContext(`${handlers}\n${code}`, {
+          React, ItemThumbnail: () => null, OfferThumbnail: () => null, work,
+          entry: { key: work._id, item: work, auction: status === "auctioned" ? {} : null },
+          getOfferRevealTier, isOfferRevealed, enableReveals: true,
+          pendingOfferReveals: new Set(), selectedLootEntryKeysSet: new Set(),
+          submittedQuestTargetArtworkIds: new Set(),
+          legendaryAttributes: [],
+          unacknowledgedArchiveItems: new Set(sourceIds),
+          offerRevealTransitions: transitioning ? { discovery: "burst" } : {},
+          cancelLootEntryLongPress() {}, moveLootEntryLongPress() {},
+          cancelCollectionItemLongPress() {}, moveCollectionItemLongPress() {},
+        }) as React.ReactElement<{
+          "data-archive-discovery-item"?: string;
+          children: React.ReactElement<{ archiveDiscovery?: boolean }>;
+        }>;
+        assert.equal(tree.props["data-archive-discovery-item"], expected, `${status}: ${revealed}/${transitioning}`);
+        assert.equal(Boolean(tree.props.children.props.archiveDiscovery),
+          Boolean(expected) && sourceIds.includes("discovery"),
+          `${status}: only revealed, unacknowledged source items show discovery indicators`);
+      }
+    }
   }
 });
 
 test("all offer bulk target lists exclude sealed items even with reveal animations and every optional protection disabled", () => {
   const names = new Set([
-    "bulkArchivableLoot", "bulkSellableLoot", "quickSellableLoot", "bulkDeclinableLoot",
+    "bulkSellableLoot", "quickSellableLoot", "bulkDeclinableLoot",
     "bulkDismissiblePrivateAuctions", "bulkTransferablePrivateAuctions", "purchaseDonateAllSelection",
   ]);
   const declarations = dashboard.body!.statements.filter(statement =>
@@ -595,7 +790,7 @@ test("all offer bulk target lists exclude sealed items even with reveal animatio
     ),
   ).map(statement => statement.getText(source)).join("\n");
   const code = ts.transpileModule(`${declarations}\n({
-    archive: bulkArchivableLoot, sell: quickSellableLoot, decline: bulkDeclinableLoot,
+    sell: quickSellableLoot, decline: bulkDeclinableLoot,
     dismiss: bulkDismissiblePrivateAuctions.map(auction => auction.item),
     transfer: bulkTransferablePrivateAuctions.map(auction => auction.item),
     donate: purchaseDonateAllSelection.items,
@@ -616,12 +811,11 @@ test("all offer bulk target lists exclude sealed items even with reveal animatio
           transferable: true,
         })),
         bulkSaleProtections: unprotectedBulkSettings, unsubmittedQuestTargetArtworkIds: new Set(),
-        player: { bankBalance: 100 }, dealerPriceMultiplier: 1,
+        player: { bankBalance: 100 }, dealerPriceMultiplier: 1, availableInventorySlots: 1,
         useMemo: (getValue: () => unknown) => getValue(),
-        getArchivePermission, isBulkLootCandidate, selectBulkPurchaseItems,
+        isBulkLootCandidate, selectBulkPurchaseItems,
       }) as Record<string, HydratedGameItem[]>;
       for (const [action, expected] of Object.entries({
-        archive: acknowledged ? ["loot", "sealed", "dealer"] : ["loot", "dealer"],
         sell: acknowledged ? ["loot", "sealed"] : ["loot"],
         decline: ["dealer"], donate: ["dealer"], dismiss: ["auction"], transfer: ["auction"],
       })) {
@@ -638,10 +832,9 @@ test("mixed unrevealed selections disable every bulk operation, without blocking
         archiveOffer("known"), archiveOffer("sealed", { revealed, odds: "unknown" }),
       ].map(item => ({
         ...item, status: scope === "collection" ? "claimed" : "unclaimed",
-        archivePermission: { allowed: true },
       }));
       return runInNewContext(`${handlers}\n${scope === "collection" ? "getCollectionBulkState" : "getLootBulkState"}(options)`, {
-        getArchivePermission, getBulkAcquisitionRequirements, getUnfulfilledHistorianTargetIds, planGallerySelection,
+        getBulkAcquisitionRequirements, getUnfulfilledHistorianTargetIds, planGallerySelection,
         options: {
           selectedItems: works, collectionItems: works, selectedEntries: works.map(item => ({ item })),
           bulkSaleProtections: unprotectedBulkSettings,
@@ -656,27 +849,27 @@ test("mixed unrevealed selections disable every bulk operation, without blocking
       assert.match(availability.reason!, /Reveal every selected item/);
     }
     const revealed = evaluate(true).availability;
-    for (const action of ["archive", "donate", scope === "collection" ? "sell" : "acquire"]) {
+    for (const action of ["donate", scope === "collection" ? "sell" : "acquire"]) {
       assert.equal(revealed[action].allowed, true, `${scope}: ${action}`);
     }
   }
 });
 
-test("selected disposal uses the same style, rarity and unarchived protections as all-item actions", () => {
+test("selected disposal preserves configured styles and rarities across inventory and offers", () => {
   for (const protections of [
     { ...unprotectedBulkSettings, keptArtStyleIds: ["zine"] },
     { ...unprotectedBulkSettings, keepRares: true },
-    { ...unprotectedBulkSettings, keepUnarchived: true },
   ]) {
     const work = archiveOffer("protected", {
       card_renderer: "zine", artwork: { rarity: "rare" } as HydratedGameItem["artwork"],
-      archivePermission: { allowed: true },
+      values: { dealer: 10, sell: 20 } as HydratedGameItem["values"],
     });
-    for (const scope of ["collection", "loot"]) {
-      const selected = { ...work, status: scope === "collection" ? "claimed" : "unclaimed" };
+    for (const status of ["claimed", "unclaimed", "for_sale"]) {
+      const scope = status === "claimed" ? "collection" : "loot";
+      const selected = { ...work, status };
       const { availability } = runInNewContext(
         `${handlers}\n${scope === "collection" ? "getCollectionBulkState" : "getLootBulkState"}(options)`, {
-          getArchivePermission, getBulkAcquisitionRequirements, getUnfulfilledHistorianTargetIds, planGallerySelection,
+          getBulkAcquisitionRequirements, getUnfulfilledHistorianTargetIds, planGallerySelection,
           options: {
             selectedItems: [selected], collectionItems: [selected], selectedEntries: [{ item: selected }],
             bulkSaleProtections: protections, quests: [],
@@ -685,37 +878,37 @@ test("selected disposal uses the same style, rarity and unarchived protections a
           },
         },
       ) as { availability: Record<string, { allowed: boolean }> };
-      for (const action of ["archive", "donate", scope === "collection" ? "sell" : "remove"]) {
-        assert.equal(availability[action].allowed, false, `${scope}: ${action}`);
+      const actions = status === "for_sale" ? ["resell", "purchase-donate"]
+        : ["donate", scope === "collection" ? "sell" : "remove"];
+      for (const action of actions) {
+        assert.equal(availability[action].allowed, false,
+          `${status}: ${action}`);
       }
       assert.equal(availability[scope === "collection" ? "display" : "acquire"].allowed, true);
     }
   }
 });
 
-test("Archive all is disabled while Keep unarchived is checked, without overriding the editable preference", async () => {
-  let action: ts.JsxElement | undefined;
+test("bulk protection settings retain configurable rarity protections without archive protection", async () => {
   let fieldset: ts.JsxElement | undefined;
   function find(node: ts.Node) {
     if (ts.isJsxElement(node)) {
-      if (node.openingElement.attributes.getText(source).includes('className="archive-all-loot"')) action = node;
       if (node.openingElement.tagName.getText(source) === "fieldset" && node.getText(source).includes("Items to preserve")) fieldset = node;
     }
     ts.forEachChild(node, find);
   }
   find(dashboard);
-  assert.ok(action);
   assert.ok(fieldset);
-  const code = ts.transpileModule(`const render = () => (<>${action.getText(source)}${fieldset.getText(source)}</>); render()`, {
+  const code = ts.transpileModule(`const render = () => (<>${fieldset.getText(source)}</>); render()`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
   for (const category of ["unclaimed", "for-sale"]) {
-    let protections = { ...DEFAULT_PLAYER_VIEW_SETTINGS.bulkSaleProtections, keepUnarchived: true };
+    let protections = { ...DEFAULT_PLAYER_VIEW_SETTINGS.bulkSaleProtections };
     const saved: BulkSaleProtections[] = [];
     const queue = { current: Promise.resolve() };
     function render() {
       return runInNewContext(`${handlers}\n${code}`, {
-        React, activeLootCategory: { id: category }, pending: false, bulkArchivableLoot: [archiveOffer("eligible")],
+        React, activeLootCategory: { id: category }, pending: false,
         bulkSaleProtections: protections, bulkArtStyleOptions: [], keptActiveArtStyleCount: 0,
         setBulkSaleProtections: (next: BulkSaleProtections) => { protections = next; },
         viewSettingsSaveQueue: queue, setError: (message: string) => assert.fail(message),
@@ -726,7 +919,7 @@ test("Archive all is disabled while Keep unarchived is checked, without overridi
       }) as React.ReactElement<{ children: React.ReactElement<Record<string, unknown>>[] }>;
     }
     function checkbox(tree: ReturnType<typeof render>, labelText: string) {
-      const inputs = tree.props.children[1].props.children as React.ReactNode[];
+      const inputs = (tree.props.children as unknown as React.ReactElement<{ children: React.ReactNode[] }>).props.children;
       const labels = inputs.flat().filter(React.isValidElement<{ children: React.ReactElement[] }>);
       const label = labels.find(label => label.type === "label" && label.props.children[1]?.props.children === labelText)!;
       return label.props.children[0] as React.ReactElement<{
@@ -734,98 +927,20 @@ test("Archive all is disabled while Keep unarchived is checked, without overridi
       }>;
     }
     let tree = render();
-    assert.equal(tree.props.children[0].props.disabled, true);
-    assert.equal(checkbox(tree, "Keep unarchived").props.checked, true);
-    assert.ok(!checkbox(tree, "Keep unarchived").props.disabled);
+    assert.doesNotMatch(fieldset.getText(source), /keepUnarchived|Keep new archive finds/);
+    assert.equal(checkbox(tree, "Keep rares").props.checked, true);
     assert.deepEqual(saved, [], "rendering never changes the preference");
-    checkbox(tree, "Keep unarchived").props.onChange({ target: { checked: false } });
+    checkbox(tree, "Keep rares").props.onChange({ target: { checked: false } });
     await queue.current;
     tree = render();
-    assert.equal(tree.props.children[0].props.disabled, false);
-    assert.equal(checkbox(tree, "Keep unarchived").props.checked, false);
-    assert.equal(saved[0].keepUnarchived, false);
-    checkbox(tree, "Keep unarchived").props.onChange({ target: { checked: true } });
+    assert.equal(checkbox(tree, "Keep rares").props.checked, false);
+    assert.equal(saved[0].keepRares, false);
+    checkbox(tree, "Keep rares").props.onChange({ target: { checked: true } });
     await queue.current;
     tree = render();
-    assert.equal(tree.props.children[0].props.disabled, true);
-    assert.equal(checkbox(tree, "Keep unarchived").props.checked, true);
-    assert.ok(!checkbox(tree, "Keep unarchived").props.disabled);
-    assert.equal(saved[1].keepUnarchived, true);
+    assert.equal(checkbox(tree, "Keep rares").props.checked, true);
+    assert.equal(saved[1].keepRares, true);
   }
-});
-
-test("Archive all rechecks Keep unarchived before executing a stale eligible selection", () => {
-  const startTransition = test.mock.fn();
-  const errors: string[] = [];
-  runInNewContext(`${handlers}\narchiveAllLoot()`, {
-    bulkSaleProtections: { keepUnarchived: true }, bulkArchivableLoot: [archiveOffer("eligible")],
-    startTransition, setError: (message: string) => errors.push(message),
-  });
-  assert.equal(startTransition.mock.callCount(), 0);
-  assert.deepEqual(errors, ['Turn off "Keep unarchived" to archive all offers.']);
-});
-
-test("Archive all skips redundant variants and unaffordable purchases without treating a detected forgery as archived", async () => {
-  const first = archiveOffer("forgery", { status: "for_sale" });
-  const duplicate = archiveOffer("duplicate", { artwork_id: first.artwork_id, status: "for_sale" });
-  const variant = archiveOffer("variant", { artwork_id: first.artwork_id, status: "for_sale", foil: true });
-  const redundant = archiveOffer("redundant", { artwork_id: first.artwork_id, status: "for_sale", foil: true });
-  const expensive = archiveOffer("expensive", { status: "for_sale", values: { dealer: 100 } as HydratedGameItem["values"] });
-  const last = archiveOffer("last", { status: "for_sale" });
-  let transition: Promise<void> | undefined;
-  let finishSaving!: () => void;
-  const requests: string[] = [];
-  const notices: string[] = [];
-  const dialogs: unknown[] = [];
-  const refresh = test.mock.fn();
-  runInNewContext(`${handlers}\narchiveAllLoot()`, {
-    bulkSaleProtections: { keepUnarchived: false },
-    bulkArchivableLoot: [first, duplicate, variant, redundant, expensive, last], archives: [],
-    player: { bankBalance: 60 }, dealerPriceMultiplier: 1,
-    getArchivePermission, getArchiveArtStyle, getArchiveCategories,
-    viewSettingsSaveQueue: { current: new Promise<void>(resolve => { finishSaving = resolve; }) },
-    startTransition: (callback: () => Promise<void>) => { transition = callback(); },
-    fetch: async (url: string, options: RequestInit) => {
-      requests.push(url);
-      assert.deepEqual(JSON.parse(options.body as string), { bulkAction: true });
-      return Response.json(url.includes("/forgery/") ? {
-        actionDialog: { variant: "destroyed", title: "Forgery detected", message: "No additions were archived." },
-      } : {});
-    },
-    setError: (message: string) => { if (message) assert.fail(message); },
-    setNotice: (message: string) => notices.push(message), setActionDialog: (dialog: unknown) => dialogs.push(dialog),
-    isActionDialogResult: (value: unknown) => Boolean(value), router: { refresh },
-  });
-  assert.deepEqual(requests, []);
-  finishSaving();
-  await transition;
-  assert.deepEqual(requests, ["forgery", "duplicate", "variant", "last"].map(id => `/api/play/items/${id}/archive`));
-  assert.match(notices.at(-1)!, /Archived 3 artworks.*1 offer had a special forgery outcome/);
-  assert.equal(dialogs.length, 1);
-  assert.equal(refresh.mock.callCount(), 1);
-});
-
-test("Archive all reports partial failures and refreshes after already-processed offers", async () => {
-  let transition: Promise<void> | undefined;
-  const requests: string[] = [];
-  const errors: string[] = [];
-  const refresh = test.mock.fn();
-  runInNewContext(`${handlers}\narchiveAllLoot()`, {
-    bulkSaleProtections: { keepUnarchived: false },
-    bulkArchivableLoot: ["first", "failed", "untouched"].map(id => archiveOffer(id)), archives: [],
-    player: { bankBalance: 0 }, dealerPriceMultiplier: 1, getArchivePermission, getArchiveArtStyle, getArchiveCategories,
-    startTransition: (callback: () => Promise<void>) => { transition = callback(); },
-    fetch: async (url: string) => {
-      requests.push(url);
-      return url.includes("/failed/") ? Response.json({ error: "Offer changed." }, { status: 409 }) : Response.json({});
-    },
-    setError: (message: string) => errors.push(message), setNotice() {},
-    isActionDialogResult: () => false, router: { refresh },
-  });
-  await transition;
-  assert.deepEqual(requests, ["first", "failed"].map(id => `/api/play/items/${id}/archive`));
-  assert.match(errors.at(-1)!, /1 offer was processed before archiving stopped\. Offer changed\./);
-  assert.equal(refresh.mock.callCount(), 1);
 });
 
 test("featured cards select filtered-out works for the preview and visit their exact gallery position independently", () => {
@@ -989,14 +1104,12 @@ test("collect and set for sale follows claim capacity and blocks disabled clicks
       const act = t.mock.fn();
       const work = {
         ...item("claimable"), values: { sell: 125 },
-        archivePermission: { allowed: false, reason: "No new archive entries." },
         original: scenario.original ?? false, vintage: scenario.vintage ?? false,
       };
       const actions = runInNewContext(`${handlers}\nact = onAction;\nlootItemActions(work)`, {
         React, work, onAction: act, pending: scenario.pending, inventoryFull: scenario.full,
         historianQuestsForItem: () => [],
         historianSubmissionDisabledReason: () => undefined,
-        archiveAction: () => null,
       }) as React.ReactElement<{ children: React.ReactElement<{
         label: string; disabled: boolean; disabledReason?: string; onClick: () => void;
       }>[] }>;
@@ -1024,7 +1137,7 @@ test("Feature buttons explain visitor attraction and earnings while keeping unav
   const limitReason = "You have reached your featured-work limit.";
   const work = {
     ...item("work"), status: "claimed", permanent: false, original: false, repairing: false,
-    tags: [], values: { sell: 125 }, condition: 0.5, archivePermission: { allowed: true },
+    tags: [], values: { sell: 125 }, condition: 0.5,
   };
   type ActionProps = {
     label: string; description?: string; disabled: boolean; disabledReason?: string; onClick: () => void;
@@ -1061,7 +1174,7 @@ test("Feature buttons explain visitor attraction and earnings while keeping unav
 
 test("bulk Feature actions share the explanatory tooltip and use Stop featuring when already featured", () => {
   const availability = Object.fromEntries(
-    ["display", "take-down", "set-gallery", "tag", "collector-sale", "repair", "sell", "historian", "archive", "donate"]
+    ["display", "take-down", "set-gallery", "tag", "collector-sale", "repair", "sell", "historian", "donate"]
       .map(action => [action, { allowed: action !== "take-down" }]),
   ) as Record<string, { allowed: boolean; reason?: string }>;
   type ButtonProps = { "aria-label": string; title: string; disabled: boolean };
@@ -1087,17 +1200,15 @@ test("bulk Feature actions share the explanatory tooltip and use Stop featuring 
   assert.ok(render().some(button => button.props["aria-label"] === "Stop featuring"));
 });
 
-test("dealer purchase controls require space, but direct disposal controls do not", () => {
+test("dealer immediate disposal skips capacity while actual acquisition still requires space", () => {
   for (const flags of [{}, { original: true }, { vintage: true }]) {
     const work = {
-      ...item("dealer"), ...flags, status: "for_sale", values: { dealer: 100 },
-      archivePermission: { allowed: true },
+      ...item("dealer"), ...flags, status: "for_sale", values: { dealer: 100, sell: 80 },
     };
     const context = {
       React, work, inventoryFull: true, pending: false, dealerPriceMultiplier: 1,
       player: { bankBalance: 1_000 },
       historianQuestsForItem: () => [{}],
-      historianSubmissionDisabledReason: () => undefined,
     };
     type ActionProps = { label: string; disabled: boolean; disabledReason?: string };
     const actions = runInNewContext(`${handlers}\nlootItemActions(work)`, context) as
@@ -1107,12 +1218,198 @@ test("dealer purchase controls require space, but direct disposal controls do no
     const exempt = "original" in flags || "vintage" in flags;
     assert.equal(purchase.disabled, Boolean("original" in flags) || !exempt);
     if (!exempt) assert.equal(purchase.disabledReason, "Your inventory is currently full.");
-    for (const name of ["Purchase and donate", "Purchase and archive", "Purchase and send to Historian"]) {
-      assert.equal(props.find(({ label }) => label.startsWith(name))!.disabled, name === "Purchase and donate" && "original" in flags);
+    for (const name of ["Purchase and donate", "Purchase and send to Historian"]) {
+      assert.equal(props.find(({ label }) => label.startsWith(name))!.disabled, name !== "Purchase and send to Historian" && "original" in flags);
     }
     const primary = runInNewContext(`${handlers}\nlootPrimaryAction(work)`, context) as
       React.ReactElement<{ disabled: boolean }>;
     assert.equal(primary.props.disabled, !exempt);
+  }
+});
+
+test("unclaimed bulk actions use direct sell and donate labels, without claiming first", () => {
+  const labels = new Map<string, string>();
+  function visit(node: ts.Node) {
+    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "button") {
+      const attribute = node.openingElement.attributes.properties.find(property =>
+        ts.isJsxAttribute(property) && property.name.getText(source) === "className",
+      ) as ts.JsxAttribute | undefined;
+      if (attribute?.initializer && ts.isStringLiteral(attribute.initializer)) {
+        labels.set(attribute.initializer.text,
+          node.children.filter(ts.isJsxText).map(child => child.text.trim()).join(" ").trim());
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(dashboard);
+  assert.equal(labels.get("sell-all-loot"), "Sell all");
+  assert.equal(labels.get("donate-all-loot"), "Donate all");
+});
+
+test("unclaimed quick disposals sell and donate directly without requiring space or offering decline", () => {
+  for (const vintage of [false, true]) {
+    const work = archiveOffer("loot", { vintage, values: { sell: 80 } as HydratedGameItem["values"] });
+    const tree = runInNewContext(`${handlers}\nlootItemActions(work)`, {
+      React, work, pending: false, inventoryFull: true,
+      directSaleMultiplier: 1.5, historianQuestsForItem: () => [],
+    }) as React.ReactElement<{ children: React.ReactElement<{ label: string; description?: string; disabled: boolean }>[] }>;
+    const actions = tree.props.children.filter(Boolean).map(child => child.props);
+    for (const label of ["Sell immediately for $120", "Donate for Karma"]) {
+      assert.equal(actions.find(action => action.label === label)!.disabled, false);
+      assert.equal(actions.find(action => action.label === label)!.description, undefined);
+    }
+    assert.ok(actions.every(action => !/decline|archive/i.test(action.label)));
+  }
+});
+
+test("dealer previews omit immediate resale without hiding other purchase options", () => {
+    const work = archiveOffer("dealer", {
+      status: "for_sale", values: { dealer: 10 } as HydratedGameItem["values"],
+    });
+    const tree = runInNewContext(`${handlers}\nlootItemActions(work)`, {
+      React, work, pending: false, player: { bankBalance: 100 }, dealerPriceMultiplier: 1,
+      historianQuestsForItem: () => [],
+    }) as React.ReactElement<{ children: React.ReactElement<{ label: string }>[] }>;
+    const actions = tree.props.children.filter(Boolean).map(child => child.props);
+    assert.equal(actions.some(action => action.label === "Purchase and sell immediately"), false);
+    assert.ok(actions.some(action => action.label === "Decline dealer offer"));
+    assert.ok(actions.some(action => action.label === "Purchase and set for sale"));
+    assert.ok(actions.some(action => action.label.startsWith("Purchase and donate")));
+    assert.ok(actions.some(action => action.label === "Purchase and send to Historian"));
+});
+
+test("selected dealer resale and donation are available without archive-specific options", () => {
+  const panel = runInNewContext(`${handlers}\nLootBulkActionsPanel(props)`, {
+    React,
+    props: {
+      availability: Object.fromEntries(["acquire", "collector-sale", "remove", "purchase-donate", "historian", "resell"]
+        .map(action => [action, { allowed: true }])),
+      category: "for-sale", itemCount: 2, onAction() {}, pending: false,
+      purchaseCost: 20, resaleProceeds: 40, totalValue: 40,
+    },
+  }) as React.ReactElement;
+  const html = renderToStaticMarkup(panel);
+  assert.equal(html.includes('aria-label="Purchase and sell immediately"'), true);
+  assert.match(html, /aria-label="Purchase and donate"/);
+});
+
+test("unclaimed sell-all sends its protections to the shared sale route", async () => {
+  const requests: { url: string; body: Record<string, unknown> }[] = [];
+  let transition: Promise<void> | undefined;
+  const sellAll = runInNewContext(`${handlers}\nsellAllLoot`, {
+    bulkSaleProtections: unprotectedBulkSettings,
+    setError: (message: string) => { if (message) assert.fail(message); },
+    setNotice() {}, setSellAllEarnings() {},
+    startTransition: (callback: () => Promise<void>) => { transition = callback(); },
+    fetch: async (url: string, options: RequestInit) => {
+      requests.push({ url, body: JSON.parse(options.body as string) });
+      return Response.json({ amount: 0, netAmount: 0 });
+    },
+    router: { refresh() {} },
+  }) as () => void;
+  sellAll();
+  await transition;
+  assert.equal(requests.at(-1)!.url, "/api/play/items/sell-all");
+  assert.deepEqual(requests.at(-1)!.body, unprotectedBulkSettings);
+});
+
+test("selected dealer resale reports net money rather than gross sale proceeds", async () => {
+  let transition: Promise<void> | undefined;
+  let netMoney: number | undefined;
+  runInNewContext(`${handlers}\nperformLootBulkAction("resell")`, {
+    lootBulkState: { availability: { resell: { allowed: true } }, historianQuestByItemId: [] },
+    selectedLootEntries: [{ item: archiveOffer("dealer", { status: "for_sale" }) }],
+    startTransition: (callback: () => Promise<void>) => { transition = callback(); },
+    fetch: async (url: string) => {
+      assert.equal(url, "/api/play/items/dealer/sell");
+      return Response.json({ amount: 80, purchaseAmount: 90, netAmount: -10 });
+    },
+    getLootBulkSuccessMessage: (_action: string, count: number, money: number) => {
+      assert.equal(count, 1);
+      netMoney = money;
+      return "";
+    },
+    isActionDialogResult: () => false,
+    setNotice() {}, setError: (message: string) => { if (message) assert.fail(message); },
+    router: { refresh() {} },
+  });
+  await transition;
+  assert.equal(netMoney, -10);
+});
+
+test("archive reset is visible only to test players, disables while pending and reloads only after success", async () => {
+  let heading: ts.JsxElement | undefined;
+  function find(node: ts.Node) {
+    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "header" &&
+      node.openingElement.attributes.properties.some(attribute =>
+        ts.isJsxAttribute(attribute) && attribute.name.getText(source) === "className" &&
+        attribute.initializer && ts.isStringLiteral(attribute.initializer) &&
+        attribute.initializer.text === "archive-heading",
+      )) heading = node;
+    ts.forEachChild(node, find);
+  }
+  find(dashboard);
+  assert.ok(heading);
+  const code = ts.transpileModule(`const render = () => (${heading.getText(source)}); render()`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
+  for (const [isTestPlayer, pending, outcome] of [
+    [false, false, "success"], [true, true, "success"], [true, false, "success"],
+    [true, false, "error"], [true, false, "network"],
+  ] as const) {
+    const requests: { url: string; method: string }[] = [];
+    const errors: string[] = [];
+    const reload = test.mock.fn();
+    const refresh = test.mock.fn();
+    let transition: Promise<void> | undefined;
+    const tree = runInNewContext(`${handlers}\n${code}`, {
+      React, isTestPlayer, pending, impersonating: !isTestPlayer, debugEnabled: true,
+      setForgeryDialogInitialArchiveId() {},
+      startTransition: (work: () => Promise<void>) => { transition = work(); },
+      setError: (message: string) => errors.push(message),
+      setNotice() {}, setActionDialog() {},
+      window: { location: { reload } }, router: { refresh },
+      fetch: async (url: string, options: { method: string }) => {
+        requests.push({ url, method: options.method });
+        if (outcome === "network") throw new TypeError("fetch failed");
+        return outcome === "error"
+          ? Response.json({ error: "Reset failed." }, { status: 500 })
+          : Response.json({ status: "ok" });
+      },
+    }) as React.ReactElement<{ children: React.ReactNode }>;
+    const reset = React.Children.toArray(tree.props.children).find(child =>
+      React.isValidElement<{ className?: string }>(child) && child.props.className === "archive-reset-button",
+    ) as React.ReactElement<{ disabled: boolean; onClick: () => void }> | undefined;
+    assert.equal(Boolean(reset), isTestPlayer);
+    if (!reset) continue;
+    assert.equal(reset.props.disabled, pending);
+    if (pending) continue;
+    reset.props.onClick();
+    await transition;
+    assert.deepEqual(requests, [{ url: "/api/play/archive/reset", method: "POST" }]);
+    assert.equal(reload.mock.callCount(), outcome === "success" ? 1 : 0);
+    assert.equal(refresh.mock.callCount(), 0, "a full reload must not issue an additional RSC refresh");
+    if (outcome !== "success") assert.match(errors.at(-1) ?? "", /failed|could not be completed/i);
+  }
+});
+
+test("archive browsing exposes no work counters, manual archive actions or value sorts", async () => {
+  assert.doesNotMatch(source.getFullText(), /\/archive[`"]|archiveAction|archiveAllLoot|ArchiveConfirmationDialog|Archived value:|count-high|count-low/);
+  const archiveDialog = await readFile(new URL("../../components/archive-entry-dialog.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(archiveDialog, /recorded automatically|without consuming/);
+  assert.doesNotMatch(archiveDialog, /combined_value|archived_count|Works archived|Archived Value/);
+});
+
+test("offer and artwork UI omit automatic-archive mechanic explanations", async () => {
+  assert.doesNotMatch(source.getFullText(), /Collects and records|Eligible archive discoveries|Registration is automatic|one free inventory slot|sequentially|Sequential sales|Sequential donations/);
+  assert.doesNotMatch(source.getFullText(), /Collect for archival and sell all|sellAllLoot\("for_sale"\)/);
+  const copies = await Promise.all([
+    "../../components/item-cards/item-action-layout.tsx",
+    "../../components/item-cards/shared.tsx",
+    "../../components/forgery-dialog.tsx",
+  ].map(path => readFile(new URL(path, import.meta.url), "utf8")));
+  for (const copy of copies) {
+    assert.doesNotMatch(copy, /automatically recorded|without consuming|Only a verified original style|discover it automatically|Collect or purchase an offer first/);
   }
 });
 
@@ -1134,7 +1431,7 @@ test("auction and Collector sale actions render after the divider in previews an
       ...item("work"), status: "claimed", original: false, permanent: false, tags: [],
       condition: 0.5, values: { sell: 125, dealer: 10 },
       authenticity: { identified: false, forgery: false },
-      archivePermission: { allowed: true }, authenticationPermission: { allowed: true, cost: 10 },
+      authenticationPermission: { allowed: true, cost: 10 },
     };
     const actions = runInNewContext(`${handlers}\n${render}`, {
       React, work, pending: false, now: Date.now(), items: [work],
@@ -1156,39 +1453,61 @@ test("auction and Collector sale actions render after the divider in previews an
   }
 });
 
-test("bulk dealer disposal ignores capacity but still requires funds and eligibility", () => {
+test("bulk dealer disposal ignores capacity but requires upfront funds and eligibility", () => {
   const work = {
     ...item("dealer"), revealed: true, status: "for_sale", values: { dealer: 100 },
-    artwork: { title: "Test" }, archivePermission: { allowed: true },
+    artwork: { title: "Test" },
   };
-  const evaluate = (bankBalance: number) => runInNewContext(
+  const evaluate = (bankBalance: number, availableInventorySlots = 1) => runInNewContext(
     `${handlers}\ngetLootBulkState(options)`,
     {
       getBulkAcquisitionRequirements, getUnfulfilledHistorianTargetIds,
       options: {
-        availableInventorySlots: 0, bankBalance, dealerPriceMultiplier: 1,
+        availableInventorySlots, bankBalance, dealerPriceMultiplier: 1,
         quests: [{ _id: "quest", target: [work.artwork_id] }],
         selectedEntries: [{ item: work }],
       },
     },
   ) as { availability: Record<string, { allowed: boolean }> };
-  const { availability } = evaluate(100);
+  const { availability } = evaluate(100, 0);
   assert.equal(availability.acquire.allowed, false);
   assert.equal(availability["collector-sale"].allowed, false);
-  for (const action of ["purchase-donate", "archive", "historian"]) {
+  for (const action of ["purchase-donate", "resell", "historian"]) {
     assert.equal(availability[action].allowed, true);
+    assert.equal(evaluate(100).availability[action].allowed, true);
     assert.equal(evaluate(99).availability[action].allowed, false);
   }
+});
+
+test("selected dealer resales reuse a slot and account for sale bonuses when funding subsequent purchases", () => {
+  const selectedEntries = ["first", "second"].map(id => ({
+    item: archiveOffer(id, {
+      status: "for_sale", values: { dealer: 100, sell: 80 } as HydratedGameItem["values"],
+    }),
+  }));
+  function evaluate(bankBalance: number, directSaleMultiplier: number, availableInventorySlots = 1) {
+    return runInNewContext(`${handlers}\ngetLootBulkState(options)`, {
+      getBulkAcquisitionRequirements, getUnfulfilledHistorianTargetIds,
+      options: {
+        bankBalance, directSaleMultiplier, availableInventorySlots,
+        dealerPriceMultiplier: 1, selectedEntries, quests: [],
+      },
+    }) as { availability: Record<string, { allowed: boolean }> };
+  }
+  assert.equal(evaluate(100, 1).availability.resell.allowed, false);
+  assert.equal(evaluate(100, 1.5).availability.resell.allowed, true);
+  assert.equal(evaluate(100, 1.5, 0).availability.resell.allowed, true);
+  assert.equal(evaluate(200, 1).availability["purchase-donate"].allowed, true);
+  assert.equal(evaluate(200, 1).availability.acquire.allowed, false);
 });
 
 test("Original selections cannot be sold, donated, or offered to Collectors, but may still be acquired", () => {
   const original = {
     ...item("original", "common"), revealed: true, original: true, permanent: false, status: "claimed",
     condition: 0.5, tags: [], artwork: { title: "Original", rarity: "common" },
-    archivePermission: { allowed: false, reason: "Original artwork cannot be archived." },
   };
   const { availability } = runInNewContext(`${handlers}\ngetCollectionBulkState(options)`, {
-    canQuickSellItem, planGallerySelection, getArchivePermission,
+    canQuickSellItem, planGallerySelection,
     options: {
       collectionItems: [original], selectedItems: [original], displayCap: 5,
       quests: [], repairingCap: 5, repairingCount: 0,
@@ -1231,7 +1550,7 @@ test("promoted artwork disables disposal and repair while retaining modification
     ...item("promoted"), status: "displayed", revealed: true, tags: [], original: false,
     values: { sell: 125 }, condition: 0.5, repairing: false,
     authenticity: { identified: false },
-    archivePermission: { allowed: true }, authenticationPermission: { allowed: true, cost: 10 },
+    authenticationPermission: { allowed: true, cost: 10 },
   };
   type ActionProps = {
     label: string; disabled: boolean; disabledReason?: string; onClick: () => void;
@@ -1270,17 +1589,17 @@ test("promoted artwork disables disposal and repair while retaining modification
   assert.equal(authenticated.props.children.props.disabled, false);
 });
 
-test("promoted selections block bulk disposal and Collector offerings without changing archive permissions", () => {
+test("promoted selections block bulk disposal and Collector offerings without archive controls", () => {
   for (const { original, permanent } of [
     { original: false, permanent: false }, { original: true, permanent: false },
     { original: false, permanent: true },
   ]) {
     const work = {
       ...item("promoted"), status: "displayed", revealed: true, original, permanent, tags: [],
-      condition: 0.5, artwork: { title: "Work" }, archivePermission: { allowed: !original && !permanent },
+      condition: 0.5, artwork: { title: "Work" },
     };
     const { availability } = runInNewContext(`${handlers}\ngetCollectionBulkState(options)`, {
-      canQuickSellItem, planGallerySelection, getArchivePermission, getUnfulfilledHistorianTargetIds,
+      canQuickSellItem, planGallerySelection, getUnfulfilledHistorianTargetIds,
       options: { collectionItems: [work], selectedItems: [work], displayCap: 5,
         quests: [{ _id: "quest", target: [work.artwork_id] }], repairingCap: 5, repairingCount: 0 },
     }) as { availability: Record<string, { allowed: boolean; reason?: string }> };
@@ -1288,7 +1607,7 @@ test("promoted selections block bulk disposal and Collector offerings without ch
       assert.equal(availability[action].allowed, false, action);
       assert.match(availability[action].reason!, /^Featured works and works in your permanent collection can't be /);
     }
-    assert.equal(availability.archive.allowed, !original && !permanent);
+    assert.equal("archive" in availability, false);
     assert.equal(availability.repair.allowed, false);
     assert.match(availability.repair.reason!, /cannot be repaired while being featured/i);
   }
@@ -1328,7 +1647,6 @@ test("protected work buttons share action-specific hover and accessibility messa
     const work = {
       ...item("permanent"), status, original, permanent, tags: [], condition: 0.5,
       repairing: false, values: { sell: 125 },
-      archivePermission: { allowed: false, reason: "Works in your permanent collection can't be archived." },
     };
     const context = {
       React, work, pending, items: [work], now: Date.now(),
@@ -1346,9 +1664,6 @@ test("protected work buttons share action-specific hover and accessibility messa
         "Offer to Art Collectors": "Featured works and works in your permanent collection can't be sold to Art Collectors.",
         "Put up for auction": "Featured works and works in your permanent collection can't be auctioned.",
         "Send to Historian": "Featured works and works in your permanent collection can't be sent to the Historian.",
-        ...(status === "claimed" ? {
-          "Archive permanently": "Works in your permanent collection can't be archived.",
-        } : {}),
       };
       for (const [label, reason] of Object.entries(expected)) {
         const action = actions.props.children.find(child => child?.props.label === label)!;
@@ -1373,7 +1688,7 @@ test("bulk permanent restrictions use the same action-specific wording, includin
         condition: 0.5, artwork: { title: "Work" },
       };
       const { availability } = runInNewContext(`${handlers}\ngetCollectionBulkState(options)`, {
-        canQuickSellItem, planGallerySelection, getArchivePermission, getUnfulfilledHistorianTargetIds,
+        canQuickSellItem, planGallerySelection, getUnfulfilledHistorianTargetIds,
         options: { collectionItems: [work], selectedItems: [work], displayCap: 5,
           quests: [], repairingCap: 5, repairingCount: 0 },
       }) as { availability: Record<string, { allowed: boolean; reason?: string }> };
@@ -1382,7 +1697,6 @@ test("bulk permanent restrictions use the same action-specific wording, includin
         donate: "Featured works and works in your permanent collection can't be donated.",
         "collector-sale": "Featured works and works in your permanent collection can't be sold to Art Collectors.",
         historian: "Featured works and works in your permanent collection can't be sent to the Historian.",
-        archive: "Works in your permanent collection can't be archived.",
       })) {
         assert.equal(availability[action].allowed, false, action);
         assert.equal(availability[action].reason, reason, action);
@@ -1395,7 +1709,6 @@ test("Collector offer removal stays available and ordinary pending actions retai
   const work = {
     ...item("work"), status: "claimed", permanent: true, original: true,
     tags: ["for sale"], values: { sell: 125 }, condition: 0.5,
-    archivePermission: { allowed: false },
   };
   const context = {
     React, work, pending: false, now: Date.now(), player: { repairingCap: 5 }, repairingCount: 0,
@@ -1426,10 +1739,10 @@ test("Collector offer removal stays available and ordinary pending actions retai
 test("permanent selections can be promoted and promoted permanent works consume capacity", () => {
   const work = {
     ...item("permanent"), revealed: true, status: "claimed", permanent: true, tags: [],
-    condition: 0.5, artwork: { title: "Work" }, archivePermission: { allowed: false },
+    condition: 0.5, artwork: { title: "Work" },
   };
   const evaluate = (collectionItems: unknown[]) => runInNewContext(`${handlers}\ngetCollectionBulkState(options)`, {
-    canQuickSellItem, planGallerySelection, getArchivePermission, getUnfulfilledHistorianTargetIds,
+    canQuickSellItem, planGallerySelection, getUnfulfilledHistorianTargetIds,
     options: { collectionItems, selectedItems: [work], displayCap: 1,
       quests: [], repairingCap: 5, repairingCount: 0 },
   }) as { availability: Record<string, { allowed: boolean; reason?: string }> };
@@ -1517,7 +1830,7 @@ function archiveOffer(id: string, overrides: Partial<HydratedGameItem> = {}): Hy
 
 const unprotectedBulkSettings: BulkSaleProtections = {
   keptArtStyleIds: [], keepRares: false, keepLegendaries: false, keepMasterpieces: false,
-  keepUnfoundQuestTargets: false, keepUnarchived: false,
+  keepUnfoundQuestTargets: false,
 };
 
 function createHarness(t: TestContext) {
@@ -1561,7 +1874,6 @@ function createHarness(t: TestContext) {
     offerRevealMounted: { current: true },
     offerRevealContext: { current: 0 },
     offerRevealSection: { current: "loot" },
-    offerRevealQueue: { current: [] as HydratedGameItem[] },
     router: { refresh: t.mock.fn() },
     window: {
       Image: class {
@@ -1639,6 +1951,41 @@ test("large mixed top-tier batches publish results, animate, and refresh once", 
   assert.equal(Object.keys(h.state.offerRevealTransitions).length, 0);
   assert.equal(h.offerRevealTimers.current.size, 0);
   assert.equal(h.setOfferRevealTransitions.mock.callCount(), 2);
+});
+
+test("lower-tier and single-top-tier bulk selections reveal together without a serial queue", async t => {
+  for (const rarities of [["common", "rare", "legendary"], ["common", "masterpiece", "rare"]] as const) {
+    const h = createHarness(t);
+    const works = rarities.map((rarity, index) => ({
+      ...item(`batch-${index}`, rarity),
+      drop_chance_coefficient: rarity === "common" ? 0.0001 : 0.000001,
+    }));
+    const revealing = h.revealSelectedOffers(works);
+    assert.equal(h.fetch.mock.callCount(), works.length, "all requests must start before any response completes");
+    h.respond(works[0]._id);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(h.state.revealedOfferIds.size, 0, "thumbnails must publish together instead of one by one");
+    for (const work of works.slice(1)) h.respond(work._id);
+    await revealing;
+    assert.equal(h.state.revealedOfferIds.size, works.length);
+    assert.equal(h.setRevealedOfferIds.mock.callCount(), 1);
+    assert.equal(h.router.refresh.mock.callCount(), 1);
+    assert.equal(h.state.offerRevealItem, null);
+    assert.equal(h.state.revealingOfferBatch, false);
+  }
+});
+
+test("a single top-tier selection retains its individual reveal dialog", async t => {
+  const h = createHarness(t);
+  const work = item("single-masterpiece");
+  await h.revealSelectedOffers([work]);
+  assert.equal(h.state.offerRevealItem?._id, work._id);
+  assert.equal(h.fetch.mock.callCount(), 0, "the item stays sealed until the player confirms");
+  const revealing = h.confirmOfferReveal();
+  h.respond(work._id);
+  await revealing;
+  assert.equal(h.state.offerRevealItem, null);
+  assert.ok(h.state.revealedOfferIds.has(work._id));
 });
 
 test("partial batch failures keep successful reveals and allow the failed item to retry", async (t) => {

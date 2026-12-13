@@ -15,14 +15,12 @@ test("donate all respects bulk sale protection filters", () => {
     keepLegendaries: true,
     keepMasterpieces: true,
     keepUnfoundQuestTargets: true,
-    keepUnarchived: true,
   };
 
   assert.equal(
     shouldPreserveBulkSaleItem(
       {
         artwork: { rarity: "legendary" },
-        archivePermission: { allowed: false, reason: "Already archived." },
       },
       protections,
     ),
@@ -33,7 +31,6 @@ test("donate all respects bulk sale protection filters", () => {
     shouldPreserveBulkSaleItem(
       {
         artwork: { rarity: "common" },
-        archivePermission: { allowed: false, reason: "Already archived." },
         card_renderer: undefined,
         unsubmittedQuestTarget: false,
       },

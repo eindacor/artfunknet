@@ -30,6 +30,7 @@ import KnownForgeryWatermark from "./item-cards/known-forgery-watermark";
 import RenderCardPreview from "./item-cards/render-card-preview";
 import { CARD_RENDERERS } from "./item-cards/registry";
 import type { CardLegendaryAttribute } from "./item-cards/types";
+import { fetchArchivePage } from "./use-archive-browse";
 
 const MODIFIERS = [
   "mint",
@@ -59,6 +60,7 @@ type ForgeryPricing = {
 
 export default function ForgeryDialog({
   archives,
+  archiveTotal = archives.length,
   initialArchiveId = null,
   inventoryFull,
   legendaryAttributes,
@@ -67,6 +69,7 @@ export default function ForgeryDialog({
   pricing,
 }: {
   archives: HydratedPlayerArtworkArchive[];
+  archiveTotal?: number;
   initialArchiveId?: string | null;
   inventoryFull: boolean;
   legendaryAttributes: CardLegendaryAttribute[];
@@ -76,27 +79,42 @@ export default function ForgeryDialog({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [search, setSearch] = useState("");
+  const [remoteMatches, setRemoteMatches] = useState<HydratedPlayerArtworkArchive[]>([]);
+  const [remoteSelected, setRemoteSelected] = useState<HydratedPlayerArtworkArchive | null>(null);
+  const [searchError, setSearchError] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(
     initialArchiveId,
   );
   const selectedArchive =
-    archives.find((archive) => archive._id === selectedArchiveId) ?? null;
-  const matches = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase();
-    if (!query) return [];
-    return archives
-      .filter(
-        (archive) =>
-          archive.artwork.title.toLocaleLowerCase().includes(query) ||
-          archive.artwork.artist.toLocaleLowerCase().includes(query),
-      )
-      .sort(
-        (left, right) =>
-          left.artwork.title.localeCompare(right.artwork.title) ||
-          left.artwork.artist.localeCompare(right.artwork.artist),
-      )
-      .slice(0, 24);
-  }, [archives, search]);
+    archives.find((archive) => archive._id === selectedArchiveId) ??
+    (remoteSelected?._id === selectedArchiveId ? remoteSelected : null);
+  useEffect(() => {
+    if (!search.trim() && (!selectedArchiveId || remoteSelected?._id === selectedArchiveId ||
+      archives.some(archive => archive._id === selectedArchiveId))) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setSearching(true);
+      setSearchError("");
+      void (async () => {
+        try {
+          const result = await fetchArchivePage({
+            archivePage: 1, archiveFilters: { search, sort: "title" },
+            ...(!search.trim() ? { archiveId: selectedArchiveId! } : {}),
+          }, controller.signal);
+          if (controller.signal.aborted) return;
+          setRemoteMatches(result.records);
+          if (!search.trim()) setRemoteSelected(result.records[0] ?? null);
+        } catch (error) {
+          if (!controller.signal.aborted) setSearchError(error instanceof Error ? error.message : "The archive search failed.");
+        } finally {
+          if (!controller.signal.aborted) setSearching(false);
+        }
+      })();
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [archives, remoteSelected?._id, search, searchAttempt, selectedArchiveId]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -164,17 +182,29 @@ export default function ForgeryDialog({
           <span>Search archived artworks</span>
           <input
             autoFocus
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setRemoteMatches([]);
+              setSearchError("");
+              setSearching(Boolean(event.target.value.trim()));
+            }}
             placeholder="Artwork title or artist"
             type="search"
             value={search}
           />
         </label>
 
-        {search.trim() ? (
+        {searchError ? (
+          <p role="alert">
+            {searchError}{" "}
+            <button onClick={() => setSearchAttempt(current => current + 1)} type="button">Retry</button>
+          </p>
+        ) : null}
+        {searching ? <p role="status">Loading archived artworks...</p> : null}
+        {search.trim() && !searching && !searchError ? (
           <div className="forgery-search-results">
-            {matches.length > 0 ? (
-              matches.map((archive) => (
+            {remoteMatches.length > 0 ? (
+              remoteMatches.map((archive) => (
                 <button
                   aria-pressed={archive._id === selectedArchiveId}
                   className={
@@ -183,6 +213,8 @@ export default function ForgeryDialog({
                   key={archive._id}
                   onClick={() => {
                     setSelectedArchiveId(archive._id);
+                    setRemoteSelected(archive);
+                    setSearching(false);
                     setSearch("");
                   }}
                   type="button"
@@ -219,15 +251,13 @@ export default function ForgeryDialog({
           <div className="forgery-dialog-null-state">
             <i aria-hidden="true" className="fa fa-search" />
             <strong>
-              {archives.length > 0
+              {archiveTotal > 0
                 ? "Choose an archived artwork"
                 : "Your archive is empty"}
             </strong>
-            <p>
-              {archives.length > 0
-                ? "Search by artwork title or artist to configure a forgery."
-                : "Archive an artwork before creating a forgery."}
-            </p>
+            {archiveTotal > 0 ? (
+              <p>Search by artwork title or artist to configure a forgery.</p>
+            ) : null}
           </div>
         )}
       </div>
@@ -540,15 +570,14 @@ function createPreviewItem(
   artStyle: string,
 ): HydratedGameItem {
   const selected = new Set(modifiers);
-  const averageValue = Math.floor(
-    archive.combined_value / Math.max(archive.archived_count, 1),
-  );
+  const previewValue = 0;
   return {
     _id: `forgery-preview-${archive._id}`,
     artwork_id: archive.artwork_id,
     artwork: archive.artwork,
     condition: 1,
     mint: selected.has("mint"),
+    original_style: true,
     mint_value_multiplier: selected.has("mint") ? 1.5 : 1,
     attributes: { locked: [], unlocked: [], special: [] },
     card_renderer: artStyle,
@@ -584,12 +613,12 @@ function createPreviewItem(
     debug: false,
     odds: "forged",
     values: {
-      sell: averageValue,
-      purchase: averageValue,
-      actual: averageValue,
-      auction_min: averageValue,
-      collector: averageValue,
-      dealer: averageValue,
+      sell: previewValue,
+      purchase: previewValue,
+      actual: previewValue,
+      auction_min: previewValue,
+      collector: previewValue,
+      dealer: previewValue,
     },
     reroll_cost: 0,
   };

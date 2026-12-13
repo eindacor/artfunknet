@@ -1,9 +1,11 @@
 import ArtworkThumbnail from "@/components/artwork-thumbnail";
+import { ArchiveDiscoveryIcon } from "@/components/item-thumbnail";
 import { getArtworkFeatureCardAdjustment } from "@/components/item-cards/artwork-image-adjustments";
 import type { CardLegendaryAttribute } from "@/components/item-cards/types";
 import type { HydratedGameItem } from "@/server/item-artwork";
 
-export default function FeaturedWorkContent({ item, legendaryEffect, unrevealed = false }: {
+export default function FeaturedWorkContent({ archiveDiscovery = false, item, legendaryEffect, unrevealed = false }: {
+  archiveDiscovery?: boolean;
   item: HydratedGameItem;
   legendaryEffect?: CardLegendaryAttribute;
   unrevealed?: boolean;
@@ -18,7 +20,14 @@ export default function FeaturedWorkContent({ item, legendaryEffect, unrevealed 
       image={item.artwork.image}
       size={360}
       variant="card"
-    /> : null}
+    >
+      {archiveDiscovery ? <>
+        <ArchiveDiscoveryIcon animated />
+        <span className="thumbnail-status-watermarks">
+          <ArchiveDiscoveryIcon />
+        </span>
+      </> : null}
+    </ArtworkThumbnail> : null}
     <span className="home-featured-copy" data-has-effect={legendaryEffect ? true : undefined}>
       <span className="home-featured-details">
         <small className="home-featured-rarity">{item.artwork.rarity}</small>
