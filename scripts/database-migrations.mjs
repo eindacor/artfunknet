@@ -8,6 +8,11 @@ export async function migrateAutomaticArchives(database) {
   await migrateArchiveStorage(database);
 }
 
+export async function migrateAuthenticatedInventoryArchives(database) {
+  const { migrateAuthenticatedInventoryArchives: migrate } = await import("../src/server/archive-inventory-migration.ts");
+  return migrate(database);
+}
+
 export async function migrateLegacyArchiveCompensation(database) {
   const { migrateLegacyArchiveCompensation: migrate } = await import("../src/server/archive-storage.ts");
   await migrate(database);

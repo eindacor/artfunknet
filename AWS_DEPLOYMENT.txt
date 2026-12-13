@@ -624,6 +624,16 @@ offers, auctions and pending statuses count. Admin requests reject duplicates,
 including simultaneous attempts, until the existing Original leaves items.
 Demoted duplicates can now count toward their owner's inventory cap.
 
+The migration also performs a one-time archive backfill for currently owned,
+authenticated genuine items in claimed/displayed inventory, excluding Originals.
+It credits each current player owner, preserves existing archive progress and
+frozen acquisition properties, and adds missing Vintage credit without counting
+later-applied art styles. It updates archive rankings without adding discovery
+notifications or changing items, balances, or future thumbnail-seen requirements.
+Interrupted attempts can be rerun; completed attempts are skipped. Do not clear
+older migration or payout receipts. An unfinished Vintage transition must be
+completed or rolled back before this backfill can finish.
+
 For reduced downtime, build a new AMI or deployment artifact, replace the
 instance through an Auto Scaling Group, wait for the new target to become
 healthy, and then terminate the old instance.

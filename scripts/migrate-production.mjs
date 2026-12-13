@@ -3,6 +3,7 @@ import { MongoClient, ServerApiVersion } from "mongodb";
 import {
   migrateArtworkEffects,
   migrateAutomaticArchives,
+  migrateAuthenticatedInventoryArchives,
   migrateLegacyArchiveCompensation,
   migrateD3CardRendererId,
   migrateDailyCrateClaims,
@@ -59,6 +60,10 @@ try {
   console.log(`Initialized reveal state for ${reveals.updated} older items.`);
   await migrateAutomaticArchives(client.db(databaseName));
   console.log("Migrated compact variant archives and bounded, acknowledgeable discovery logs.");
+  const inventoryArchives = await migrateAuthenticatedInventoryArchives(client.db(databaseName));
+  console.log(inventoryArchives.skipped
+    ? "Skipped the completed authenticated inventory archive backfill."
+    : `Reconciled ${inventoryArchives.itemsProcessed} authenticated inventory items for ${inventoryArchives.playersProcessed} players without adding discovery notifications.`);
   console.log(
     JSON.stringify({
       timestamp: new Date().toISOString(),
